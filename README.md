@@ -34,7 +34,7 @@ SM1:<txId4>:<idx>/<total>:<Z|R>:<crc4>:<b64url>
 - Every segment includes a **CRC16-CCITT** checksum over `<txId>:<idx>/<total>:<flag>:<payload>`.
 - SMS Receipts:
   - Success: `SM1:OK:<txHash12>:<ledger>:<feeStroops>`
-  - Error: `SM1:ERR:<code_>`
+  - Error: `SM1:ERR:<code>`
 - Offline Account Sync over SMS:
   - Query: `SM1:SYNC:<G...>`
   - Reply: `SM1:SYNC:<exists:0|1>:<sequence>:<xlmBalance>`
@@ -58,23 +58,24 @@ SM1:<txId4>:<idx>/<total>:<Z|R>:<crc4>:<b64url>
 - `apps/relay-server` (`@stellar-mesh/relay-server`) — Node.js + Express + WebSocket relayer node with auto-funded Testnet keypair, chunk reassembler, Horizon submission, and Twilio / Africa's Talking SMS webhooks.
 - `apps/web` (`@stellar-mesh/web`) — Offline-first React + Vite + Tailwind PWA with Service Worker, Split-Screen Zero-Internet Simulator, Offline Signer & Wallet (`sms:` URI, QR, Web Bluetooth, Web Serial LoRa), Relayer Console, and Tamper Proof Lab.
 - `contracts/relayer-registry` — Soroban smart contract for decentralized relayer discovery and deduplicated on-chain relay reputation.
+- `scripts/` — Live Testnet E2E smoke test (`e2e-smoke.mjs`) and LoRa/BLE hardware receiver bridge (`hardware-bridge.mjs`).
 
 ## Relay Server API & Webhooks
 
-| Endpoint                   | Method | Description                                                                   |
-| :------------------------- | :----- | :---------------------------------------------------------------------------- |
-| `/health`                  | `GET`  | Healthcheck & relayer public key                                              |
-| `/api/relay/info`          | `GET`  | Network, relayer balance, tip policy, pending chunks, Soroban config          |
-| `/api/relay/history`       | `GET`  | Recent Fee-Bump submissions & pending chunks (persisted across restarts)      |
-| `/api/relay/registry`      | `GET`  | On-chain Soroban Relayer Registry entries (`SOROBAN_CONTRACT_ID`)             |
-| `/api/relay/sync-account`  | `POST` | Fetch Horizon sequence & XLM balance for `publicKey`                          |
-| `/api/relay/fund-testnet`  | `POST` | Fund a Testnet account via Friendbot                                          |
-| `/api/relay/chunk`         | `POST` | Submit a single `SM1:...` SMS chunk                                           |
-| `/api/relay/binary-frames` | `POST` | Submit base64-encoded BLE/LoRa binary frames                                  |
-| `/api/relay/xdr`           | `POST` | Submit raw inner XDR (used by Tamper Proof Lab)                               |
-| `/api/sms/twilio`          | `POST` | Twilio SMS webhook (returns TwiML `<Response><Message>`)                      |
-| `/api/sms/africastalking`  | `POST` | Africa's Talking SMS webhook (returns JSON receipt)                           |
-| `/ws`                      | `WS`   | Live telemetry (`chunk_received`, `tx_verified`, `tx_submitted`, `tx_failed`) |
+| Endpoint                   | Method | Description                                                                                       |
+| :------------------------- | :----- | :------------------------------------------------------------------------------------------------ |
+| `/health`                  | `GET`  | Healthcheck & relayer public key                                                                  |
+| `/api/relay/info`          | `GET`  | Network, relayer balance, tip policy, pending chunks, Soroban config                              |
+| `/api/relay/history`       | `GET`  | Recent Fee-Bump submissions & pending chunks (persisted across restarts)                          |
+| `/api/relay/registry`      | `GET`  | On-chain Soroban Relayer Registry entries (`SOROBAN_CONTRACT_ID`)                                 |
+| `/api/relay/sync-account`  | `POST` | Fetch Horizon sequence & XLM balance for `publicKey`                                              |
+| `/api/relay/fund-testnet`  | `POST` | Fund a Testnet account via Friendbot                                                              |
+| `/api/relay/chunk`         | `POST` | Submit a single `SM1:...` SMS chunk                                                               |
+| `/api/relay/binary-frames` | `POST` | Submit base64-encoded BLE/LoRa binary frames                                                      |
+| `/api/relay/xdr`           | `POST` | Submit raw inner XDR (used by Tamper Proof Lab)                                                   |
+| `/api/sms/twilio`          | `POST` | Twilio SMS webhook (returns TwiML `<Response><Message>`)                                          |
+| `/api/sms/africastalking`  | `POST` | Africa's Talking SMS webhook (returns JSON receipt)                                               |
+| `/ws`                      | `WS`   | Live telemetry (`chunk_received`, `tx_verified`, `tx_submitted`, `tx_failed`, `soroban_recorded`) |
 
 ## Environment Variables
 
@@ -100,6 +101,8 @@ Copy `.env.example` to `.env` in `apps/relay-server/` or `apps/web/` as needed:
 | `VITE_RELAY_URL`               | `web`          | `http://localhost:4000`               | Relay server URL for PWA                            |
 
 ## Quickstart
+
+**Prerequisites:** Node.js 20+ (and optional Rust/Cargo for building and testing `contracts/relayer-registry`).
 
 ```bash
 # 1. Install dependencies & build protocol
@@ -133,8 +136,18 @@ npm run typecheck
 npm run build
 npm test
 
+# Live Testnet E2E smoke test (with relay-server running)
+npm run smoke:e2e
+
 # Soroban contract
 cd contracts/relayer-registry
 cargo fmt --check
 cargo test
 ```
+
+## Contributing, Security & License
+
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
+- [MIT License](LICENSE)
