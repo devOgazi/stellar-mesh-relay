@@ -4,6 +4,7 @@ import {
   type SmsChunk,
   type TransportChannel,
 } from '@stellar-mesh/protocol';
+import { relayStateStore, type RelayStateStore } from './storage.js';
 
 export interface PendingChunkEntry {
   txId: string;
@@ -19,14 +20,23 @@ export interface PendingChunkEntry {
 const TTL_MS = 30 * 60 * 1000;
 
 export class ChunkStore {
-  private entries = new Map<string, PendingChunkEntry>();
+  private entries: Map<string, PendingChunkEntry>;
+
+  constructor(private readonly store?: RelayStateStore) {
+    this.entries = store ? store.loadPendingChunks() : new Map<string, PendingChunkEntry>();
+  }
 
   pruneExpired(): void {
     const now = Date.now();
+    let changed = false;
     for (const [key, entry] of this.entries.entries()) {
       if (now - entry.updatedAt > TTL_MS) {
         this.entries.delete(key);
+        changed = true;
       }
+    }
+    if (changed) {
+      this.store?.savePendingChunks(this.entries);
     }
   }
 
@@ -67,6 +77,7 @@ export class ChunkStore {
     const complete = receivedCount === entry.total;
 
     if (!complete) {
+      this.store?.savePendingChunks(this.entries);
       return {
         chunk,
         receivedCount,
@@ -77,6 +88,7 @@ export class ChunkStore {
 
     const xdr = reassembleSmsChunks(Array.from(entry.chunks.values()));
     this.entries.delete(key);
+    this.store?.savePendingChunks(this.entries);
 
     return {
       chunk,
@@ -107,4 +119,4 @@ export class ChunkStore {
   }
 }
 
-export const chunkStore = new ChunkStore();
+export const chunkStore = new ChunkStore(relayStateStore);

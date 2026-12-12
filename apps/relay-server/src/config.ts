@@ -14,6 +14,7 @@ export interface RelayConfig {
   relayerPublicKey: string;
   minTipXlm: number;
   feeBumpMaxFeeStroops: string;
+  dataFile: string;
 }
 
 function loadOrCreateRelayerKeypair(): Keypair {
@@ -65,4 +66,5 @@ export const config: RelayConfig = {
   relayerPublicKey: kp.publicKey(),
   minTipXlm: Number(process.env.MIN_TIP_XLM ?? '0'),
   feeBumpMaxFeeStroops: process.env.FEE_BUMP_MAX_FEE ?? '10000',
+  dataFile: process.env.RELAY_DATA_FILE?.trim() || path.resolve(process.cwd(), '.relay-state.json'),
 };

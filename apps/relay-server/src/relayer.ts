@@ -7,27 +7,12 @@ import {
   type TransportChannel,
 } from '@stellar-mesh/protocol';
 import { config } from './config.js';
+import { relayStateStore, type RelayHistoryRecord } from './storage.js';
 import { eventBus } from './ws.js';
 
-export interface RelayHistoryRecord {
-  id: string;
-  timestamp: string;
-  channel: TransportChannel;
-  from?: string;
-  source: string;
-  innerHash: string;
-  feeBumpHash?: string;
-  ledger?: number;
-  feeChargedStroops?: string;
-  tipXlm: string;
-  status: 'submitted' | 'failed';
-  error?: string;
-  explorerUrl?: string;
-}
+export type { RelayHistoryRecord };
 
 const server = new Horizon.Server(config.horizonUrl);
-const history: RelayHistoryRecord[] = [];
-let totalTipsEarnedXlm = 0;
 
 export async function getAccountState(publicKey: string): Promise<{
   exists: boolean;
@@ -90,11 +75,11 @@ export async function ensureRelayerFunded(): Promise<void> {
 }
 
 export function getRelayHistory(): RelayHistoryRecord[] {
-  return history.slice(0, 50);
+  return relayStateStore.getHistory(50);
 }
 
 export function getTotalTipsEarnedXlm(): number {
-  return Math.round(totalTipsEarnedXlm * 1e7) / 1e7;
+  return relayStateStore.getTotalTipsEarnedXlm();
 }
 
 export async function submitVerifiedInnerXdr(
@@ -121,7 +106,7 @@ export async function submitVerifiedInnerXdr(
       innerHash: inspection.txHash,
       error: reason,
     });
-    history.unshift({
+    relayStateStore.addHistory({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: new Date().toISOString(),
       channel: meta.channel,
@@ -194,7 +179,7 @@ export async function submitVerifiedInnerXdr(
         : 'https://stellar.expert/explorer/testnet/tx';
     const explorerUrl = `${explorerBase}/${result.hash}`;
 
-    totalTipsEarnedXlm += tipAmount;
+    relayStateStore.addTip(tipAmount);
 
     const record: RelayHistoryRecord = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -210,7 +195,7 @@ export async function submitVerifiedInnerXdr(
       status: 'submitted',
       explorerUrl,
     };
-    history.unshift(record);
+    relayStateStore.addHistory(record);
 
     eventBus.emit('tx_submitted', { ...record });
 
@@ -239,7 +224,7 @@ export async function submitVerifiedInnerXdr(
 
     const shortCode = (horizonResultCodes as { transaction?: string })?.transaction ?? 'TX_FAILED';
 
-    history.unshift({
+    relayStateStore.addHistory({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: new Date().toISOString(),
       channel: meta.channel,
