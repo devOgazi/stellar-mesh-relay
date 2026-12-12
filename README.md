@@ -64,8 +64,9 @@ SM1:<txId4>:<idx>/<total>:<Z|R>:<crc4>:<b64url>
 | Endpoint                   | Method | Description                                                                   |
 | :------------------------- | :----- | :---------------------------------------------------------------------------- |
 | `/health`                  | `GET`  | Healthcheck & relayer public key                                              |
-| `/api/relay/info`          | `GET`  | Network, relayer balance, tip policy, pending chunks                          |
-| `/api/relay/history`       | `GET`  | Recent Fee-Bump submissions & pending chunks                                  |
+| `/api/relay/info`          | `GET`  | Network, relayer balance, tip policy, pending chunks, Soroban config          |
+| `/api/relay/history`       | `GET`  | Recent Fee-Bump submissions & pending chunks (persisted across restarts)      |
+| `/api/relay/registry`      | `GET`  | On-chain Soroban Relayer Registry entries (`SOROBAN_CONTRACT_ID`)             |
 | `/api/relay/sync-account`  | `POST` | Fetch Horizon sequence & XLM balance for `publicKey`                          |
 | `/api/relay/fund-testnet`  | `POST` | Fund a Testnet account via Friendbot                                          |
 | `/api/relay/chunk`         | `POST` | Submit a single `SM1:...` SMS chunk                                           |
@@ -79,15 +80,24 @@ SM1:<txId4>:<idx>/<total>:<Z|R>:<crc4>:<b64url>
 
 Copy `.env.example` to `.env` in `apps/relay-server/` or `apps/web/` as needed:
 
-| Variable           | App            | Default                 | Description                       |
-| :----------------- | :------------- | :---------------------- | :-------------------------------- |
-| `PORT`             | `relay-server` | `4000`                  | HTTP & WebSocket port             |
-| `STELLAR_NETWORK`  | `relay-server` | `testnet`               | `testnet` or `public`             |
-| `HORIZON_URL`      | `relay-server` | Testnet Horizon         | Horizon RPC endpoint              |
-| `RELAYER_SECRET`   | `relay-server` | Auto-generated          | Relayer `S...` secret key         |
-| `MIN_TIP_XLM`      | `relay-server` | `0`                     | Minimum XLM tip required to relay |
-| `FEE_BUMP_MAX_FEE` | `relay-server` | `10000`                 | Max outer Fee-Bump fee in stroops |
-| `VITE_RELAY_URL`   | `web`          | `http://localhost:4000` | Relay server URL for PWA          |
+| Variable                       | App            | Default                               | Description                                         |
+| :----------------------------- | :------------- | :------------------------------------ | :-------------------------------------------------- |
+| `PORT`                         | `relay-server` | `4000`                                | HTTP & WebSocket port                               |
+| `STELLAR_NETWORK`              | `relay-server` | `testnet`                             | `testnet` or `public`                               |
+| `HORIZON_URL`                  | `relay-server` | Testnet Horizon                       | Horizon RPC endpoint                                |
+| `RELAYER_SECRET`               | `relay-server` | Auto-generated                        | Relayer `S...` secret key                           |
+| `MIN_TIP_XLM`                  | `relay-server` | `0`                                   | Minimum XLM tip required to relay                   |
+| `FEE_BUMP_MAX_FEE`             | `relay-server` | `10000`                               | Max outer Fee-Bump fee in stroops                   |
+| `RELAY_DATA_FILE`              | `relay-server` | `.relay-state.json`                   | Persistent JSON store for chunks, history, and tips |
+| `CORS_ORIGIN`                  | `relay-server` | `*`                                   | Allowed CORS origins (`*` or comma-separated list)  |
+| `RATE_LIMIT_WINDOW_MS`         | `relay-server` | `60000`                               | Rate-limit window in milliseconds                   |
+| `RATE_LIMIT_MAX_REQUESTS`      | `relay-server` | `120`                                 | Max `/api` requests per IP per window               |
+| `TWILIO_AUTH_TOKEN`            | `relay-server` | Empty (disabled)                      | Verifies `X-Twilio-Signature` on `/api/sms/twilio`  |
+| `AFRICASTALKING_WEBHOOK_TOKEN` | `relay-server` | Empty (disabled)                      | Verifies `x-webhook-token` / `?token=` on AT hook   |
+| `PUBLIC_BASE_URL`              | `relay-server` | Derived from request                  | Public URL used for Twilio signature verification   |
+| `SOROBAN_CONTRACT_ID`          | `relay-server` | Empty (disabled)                      | Deployed `relayer-registry` Soroban contract ID     |
+| `SOROBAN_RPC_URL`              | `relay-server` | `https://soroban-testnet.stellar.org` | Soroban RPC endpoint                                |
+| `VITE_RELAY_URL`               | `web`          | `http://localhost:4000`               | Relay server URL for PWA                            |
 
 ## Quickstart
 
@@ -98,6 +108,14 @@ npm run build -w packages/protocol
 
 # 2. Start both Relay Server (port 4000) & Offline-First PWA (port 5173)
 npm run dev
+```
+
+### Hardware Receiver Bridge (LoRa / BLE)
+
+Forward newline-delimited `SM1:` or `SM1BIN:<base64>` packets from a USB serial LoRa transceiver (or `stdin`) directly to the relay server:
+
+```bash
+npm run bridge -- --serial /dev/ttyUSB0 --channel lora --relay http://localhost:4000
 ```
 
 ### Docker Compose
