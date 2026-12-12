@@ -1,0 +1,10 @@
+{
+  "name": "StellarMesh — Zero-Internet Stellar Relay",
+  "short_name": "StellarMesh",
+  "description": "Send and verify real Stellar payments with zero internet connection over SMS, BLE, and LoRa.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": []
+}

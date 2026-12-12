@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.relayer-key.json
+target/
+test_snapshots/
+coverage/
+*.tsbuildinfo
+*.log
+.DS_Store

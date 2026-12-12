@@ -1,0 +1,122 @@
+# StellarMesh — Zero-Internet Non-Custodial Stellar Relay
+
+> **Send and verify real Stellar payments with zero internet connection** — your phone signs and compresses a tiny transaction into 2–3 GSM-7 SMS messages or Bluetooth/LoRa frames, and any nearby internet-connected relayer broadcasts it for a micro-tip via native Stellar Fee-Bump Transactions without ever holding your keys.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  A["Offline Sender Phone<br/>(Airplane Mode / 0 Bars)"] -->|"Ed25519 Sign + deflateRaw"| B["SM1 Wire Encoder<br/>(<=160c GSM-7 SMS / BLE / LoRa)"]
+  B -->|"2-3 SMS or Radio Hops"| C["Online Relayer Node<br/>(Express + WS + Twilio/AT)"]
+  C -->|"Verify Ed25519 + Wrap FeeBump"| D["Stellar Horizon<br/>(Testnet / Mainnet)"]
+  C -.->|"Optional Reputation"| E["Soroban Relayer Registry<br/>(relayer-registry)"]
+```
+
+## Why It's Non-Custodial & Trustless
+
+- **Your private key never leaves your device.** Transactions are built and signed offline using Ed25519 over a cached Stellar sequence number.
+- **Relayers cannot steal or alter funds.** Before wrapping an incoming transaction in a `FeeBumpTransaction`, `inspectAndVerifyInnerTx` verifies the inner Ed25519 signature over `tx.hash()`. Modifying the recipient, amount, or tip invalidates the signature and is rejected by both the relayer and Stellar Horizon.
+- **Native Stellar Fee-Bump Transactions.** A stranger's online node pays the network gas (`fee_source = relayer`) while an optional inner payment operation tips the relayer automatically.
+
+## Wire Protocol (`SM1`)
+
+### 1. Lossless XDR Compression
+
+`@stellar-mesh/protocol` compresses raw Stellar XDR bytes with `pako.deflateRaw` (level 9) and automatically picks compressed (`Z`) vs raw (`R`), whichever is smaller.
+
+### 2. 100% GSM-7 Safe SMS Chunking (`<= 160 chars/SMS`)
+
+```
+SM1:<txId4>:<idx>/<total>:<Z|R>:<crc4>:<b64url>
+```
+
+- Uses Base64url (`A-Za-z0-9-_`) + ASCII delimiters (`:`, `/`) so mobile carriers never downgrade to 70-char UCS-2 encoding.
+- Every segment includes a **CRC16-CCITT** checksum over `<txId>:<idx>/<total>:<flag>:<payload>`.
+- SMS Receipts:
+  - Success: `SM1:OK:<txHash12>:<ledger>:<feeStroops>`
+  - Error: `SM1:ERR:<code_>`
+- Offline Account Sync over SMS:
+  - Query: `SM1:SYNC:<G...>`
+  - Reply: `SM1:SYNC:<exists:0|1>:<sequence>:<xlmBalance>`
+
+### 3. Compact Binary Framing (BLE GATT & LoRa Radio)
+
+```
+[0..1]   Magic 0x534D ('SM')
+[2]      Version (0x01)
+[3]      Flags (bit 0 = deflateRaw compressed)
+[4..5]   txId (CRC16 of payload)
+[6]      Index (1-based)
+[7]      Total frames
+[8..N-3] Payload bytes
+[N-2..N-1] CRC16-CCITT over [0..N-3]
+```
+
+## Project Structure
+
+- `packages/protocol` (`@stellar-mesh/protocol`) — Isomorphic XDR compression, GSM-7 SMS chunking, binary BLE/LoRa framing, offline signing, Ed25519 verification, `FeeBumpTransaction` wrapping, and AES-GCM key vaulting.
+- `apps/relay-server` (`@stellar-mesh/relay-server`) — Node.js + Express + WebSocket relayer node with auto-funded Testnet keypair, chunk reassembler, Horizon submission, and Twilio / Africa's Talking SMS webhooks.
+- `apps/web` (`@stellar-mesh/web`) — Offline-first React + Vite + Tailwind PWA with Service Worker, Split-Screen Zero-Internet Simulator, Offline Signer & Wallet (`sms:` URI, QR, Web Bluetooth, Web Serial LoRa), Relayer Console, and Tamper Proof Lab.
+- `contracts/relayer-registry` — Soroban smart contract for decentralized relayer discovery and deduplicated on-chain relay reputation.
+
+## Relay Server API & Webhooks
+
+| Endpoint                   | Method | Description                                                                   |
+| :------------------------- | :----- | :---------------------------------------------------------------------------- |
+| `/health`                  | `GET`  | Healthcheck & relayer public key                                              |
+| `/api/relay/info`          | `GET`  | Network, relayer balance, tip policy, pending chunks                          |
+| `/api/relay/history`       | `GET`  | Recent Fee-Bump submissions & pending chunks                                  |
+| `/api/relay/sync-account`  | `POST` | Fetch Horizon sequence & XLM balance for `publicKey`                          |
+| `/api/relay/fund-testnet`  | `POST` | Fund a Testnet account via Friendbot                                          |
+| `/api/relay/chunk`         | `POST` | Submit a single `SM1:...` SMS chunk                                           |
+| `/api/relay/binary-frames` | `POST` | Submit base64-encoded BLE/LoRa binary frames                                  |
+| `/api/relay/xdr`           | `POST` | Submit raw inner XDR (used by Tamper Proof Lab)                               |
+| `/api/sms/twilio`          | `POST` | Twilio SMS webhook (returns TwiML `<Response><Message>`)                      |
+| `/api/sms/africastalking`  | `POST` | Africa's Talking SMS webhook (returns JSON receipt)                           |
+| `/ws`                      | `WS`   | Live telemetry (`chunk_received`, `tx_verified`, `tx_submitted`, `tx_failed`) |
+
+## Environment Variables
+
+Copy `.env.example` to `.env` in `apps/relay-server/` or `apps/web/` as needed:
+
+| Variable           | App            | Default                 | Description                       |
+| :----------------- | :------------- | :---------------------- | :-------------------------------- |
+| `PORT`             | `relay-server` | `4000`                  | HTTP & WebSocket port             |
+| `STELLAR_NETWORK`  | `relay-server` | `testnet`               | `testnet` or `public`             |
+| `HORIZON_URL`      | `relay-server` | Testnet Horizon         | Horizon RPC endpoint              |
+| `RELAYER_SECRET`   | `relay-server` | Auto-generated          | Relayer `S...` secret key         |
+| `MIN_TIP_XLM`      | `relay-server` | `0`                     | Minimum XLM tip required to relay |
+| `FEE_BUMP_MAX_FEE` | `relay-server` | `10000`                 | Max outer Fee-Bump fee in stroops |
+| `VITE_RELAY_URL`   | `web`          | `http://localhost:4000` | Relay server URL for PWA          |
+
+## Quickstart
+
+```bash
+# 1. Install dependencies & build protocol
+npm install
+npm run build -w packages/protocol
+
+# 2. Start both Relay Server (port 4000) & Offline-First PWA (port 5173)
+npm run dev
+```
+
+### Docker Compose
+
+```bash
+docker compose up --build
+```
+
+### Quality & Test Commands
+
+```bash
+npm run format:check
+npm run lint
+npm run typecheck
+npm run build
+npm test
+
+# Soroban contract
+cd contracts/relayer-registry
+cargo fmt --check
+cargo test
+```

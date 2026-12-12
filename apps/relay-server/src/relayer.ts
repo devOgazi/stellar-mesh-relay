@@ -1,0 +1,269 @@
+import { Horizon, TransactionBuilder } from '@stellar/stellar-sdk';
+import {
+  formatReceiptSms,
+  inspectAndVerifyInnerTx,
+  wrapInFeeBump,
+  type DecodedTxInspection,
+  type TransportChannel,
+} from '@stellar-mesh/protocol';
+import { config } from './config.js';
+import { eventBus } from './ws.js';
+
+export interface RelayHistoryRecord {
+  id: string;
+  timestamp: string;
+  channel: TransportChannel;
+  from?: string;
+  source: string;
+  innerHash: string;
+  feeBumpHash?: string;
+  ledger?: number;
+  feeChargedStroops?: string;
+  tipXlm: string;
+  status: 'submitted' | 'failed';
+  error?: string;
+  explorerUrl?: string;
+}
+
+const server = new Horizon.Server(config.horizonUrl);
+const history: RelayHistoryRecord[] = [];
+let totalTipsEarnedXlm = 0;
+
+export async function getAccountState(publicKey: string): Promise<{
+  exists: boolean;
+  sequence: string;
+  xlmBalance: string;
+}> {
+  try {
+    const account = await server.loadAccount(publicKey);
+    const nativeBal = account.balances.find((b) => b.asset_type === 'native');
+    return {
+      exists: true,
+      sequence: account.sequenceNumber(),
+      xlmBalance: nativeBal ? nativeBal.balance : '0',
+    };
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number } })?.response?.status;
+    if (status === 404) {
+      return { exists: false, sequence: '0', xlmBalance: '0' };
+    }
+    throw err;
+  }
+}
+
+export async function fundTestnetAccount(publicKey: string): Promise<{
+  funded: boolean;
+  sequence: string;
+  xlmBalance: string;
+}> {
+  if (config.network !== 'testnet') {
+    throw new Error('Friendbot funding is only available on Stellar Testnet');
+  }
+  const existing = await getAccountState(publicKey);
+  if (!existing.exists) {
+    const resp = await fetch(`https://friendbot.stellar.org?addr=${encodeURIComponent(publicKey)}`);
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Friendbot failed (${resp.status}): ${text}`);
+    }
+  }
+  const after = await getAccountState(publicKey);
+  return {
+    funded: true,
+    sequence: after.sequence,
+    xlmBalance: after.xlmBalance,
+  };
+}
+
+export async function ensureRelayerFunded(): Promise<void> {
+  if (config.network !== 'testnet') return;
+  try {
+    const state = await getAccountState(config.relayerPublicKey);
+    if (!state.exists) {
+      console.log(`[Relayer] Funding Testnet relayer ${config.relayerPublicKey} via Friendbot...`);
+      await fundTestnetAccount(config.relayerPublicKey);
+      console.log('[Relayer] Testnet relayer funded.');
+    }
+  } catch (err) {
+    console.warn('[Relayer] Could not auto-fund Testnet relayer:', (err as Error).message);
+  }
+}
+
+export function getRelayHistory(): RelayHistoryRecord[] {
+  return history.slice(0, 50);
+}
+
+export function getTotalTipsEarnedXlm(): number {
+  return Math.round(totalTipsEarnedXlm * 1e7) / 1e7;
+}
+
+export async function submitVerifiedInnerXdr(
+  innerXdr: string,
+  meta: { channel: TransportChannel; from?: string }
+): Promise<{
+  ok: boolean;
+  inspection: DecodedTxInspection;
+  feeBumpHash?: string;
+  ledger?: number;
+  feeChargedStroops?: string;
+  tipXlm: string;
+  smsReceipt: string;
+  explorerUrl?: string;
+  error?: string;
+}> {
+  const inspection = inspectAndVerifyInnerTx(innerXdr, config.networkPassphrase);
+
+  if (!inspection.validSignature || inspection.isExpired) {
+    const reason = inspection.errors.join('; ') || 'Invalid signature or expired';
+    eventBus.emit('tx_failed', {
+      channel: meta.channel,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      error: reason,
+    });
+    history.unshift({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      channel: meta.channel,
+      from: meta.from,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      tipXlm: '0',
+      status: 'failed',
+      error: reason,
+    });
+    return {
+      ok: false,
+      inspection,
+      tipXlm: '0',
+      smsReceipt: formatReceiptSms({ ok: false, errorCode: 'BAD_SIG' }),
+      error: reason,
+    };
+  }
+
+  // Compute tip paid to this relayer
+  const tipAmount = inspection.operations
+    .filter(
+      (op) =>
+        op.type === 'payment' && op.destination === config.relayerPublicKey && op.asset === 'XLM'
+    )
+    .reduce((sum, op) => sum + Number(op.amount ?? 0), 0);
+
+  if (tipAmount < config.minTipXlm) {
+    const reason = `Relayer tip ${tipAmount} XLM is below minimum ${config.minTipXlm} XLM`;
+    eventBus.emit('tx_failed', {
+      channel: meta.channel,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      error: reason,
+    });
+    return {
+      ok: false,
+      inspection,
+      tipXlm: tipAmount.toString(),
+      smsReceipt: formatReceiptSms({ ok: false, errorCode: 'LOW_TIP' }),
+      error: reason,
+    };
+  }
+
+  eventBus.emit('tx_verified', {
+    channel: meta.channel,
+    source: inspection.source,
+    innerHash: inspection.txHash,
+    operations: inspection.operations.length,
+    tipXlm: tipAmount,
+  });
+
+  try {
+    const bump = wrapInFeeBump(
+      innerXdr,
+      config.relayerSecret,
+      config.feeBumpMaxFeeStroops,
+      config.networkPassphrase
+    );
+
+    const feeBumpTx = TransactionBuilder.fromXDR(bump.feeBumpXdr, config.networkPassphrase);
+    const result = await server.submitTransaction(feeBumpTx);
+    const feeChargedStroops = String(
+      (result as unknown as { fee_charged?: string | number }).fee_charged ?? feeBumpTx.fee
+    );
+
+    const explorerBase =
+      config.network === 'public'
+        ? 'https://stellar.expert/explorer/public/tx'
+        : 'https://stellar.expert/explorer/testnet/tx';
+    const explorerUrl = `${explorerBase}/${result.hash}`;
+
+    totalTipsEarnedXlm += tipAmount;
+
+    const record: RelayHistoryRecord = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      channel: meta.channel,
+      from: meta.from,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      feeBumpHash: result.hash,
+      ledger: result.ledger,
+      feeChargedStroops,
+      tipXlm: tipAmount.toString(),
+      status: 'submitted',
+      explorerUrl,
+    };
+    history.unshift(record);
+
+    eventBus.emit('tx_submitted', { ...record });
+
+    return {
+      ok: true,
+      inspection,
+      feeBumpHash: result.hash,
+      ledger: result.ledger,
+      feeChargedStroops,
+      tipXlm: tipAmount.toString(),
+      smsReceipt: formatReceiptSms({
+        ok: true,
+        txHash: result.hash,
+        ledger: result.ledger,
+        feeChargedStroops,
+      }),
+      explorerUrl,
+    };
+  } catch (err: unknown) {
+    const horizonResultCodes = (
+      err as { response?: { data?: { extras?: { result_codes?: unknown } } } }
+    )?.response?.data?.extras?.result_codes;
+    const errMsg = horizonResultCodes
+      ? `Horizon rejected: ${JSON.stringify(horizonResultCodes)}`
+      : (err as Error).message;
+
+    const shortCode = (horizonResultCodes as { transaction?: string })?.transaction ?? 'TX_FAILED';
+
+    history.unshift({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      channel: meta.channel,
+      from: meta.from,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      tipXlm: tipAmount.toString(),
+      status: 'failed',
+      error: errMsg,
+    });
+
+    eventBus.emit('tx_failed', {
+      channel: meta.channel,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      error: errMsg,
+    });
+
+    return {
+      ok: false,
+      inspection,
+      tipXlm: tipAmount.toString(),
+      smsReceipt: formatReceiptSms({ ok: false, errorCode: shortCode }),
+      error: errMsg,
+    };
+  }
+}
