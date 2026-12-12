@@ -34,3 +34,52 @@ export async function sendPacketsOverLoraSerial(
     await port.close();
   }
 }
+
+/**
+ * Connects to a USB LoRa / Meshtastic serial transceiver (115200 baud) and invokes
+ * `onLine` for each received newline-delimited SM1 packet until aborted.
+ */
+export async function listenLoraSerialBridge(
+  onLine: (line: string) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!isWebSerialSupported()) {
+    throw new Error(
+      'Web Serial is not supported in this browser. Use Chrome/Edge on desktop or run `npm run bridge`.'
+    );
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const nav = navigator as any;
+  const port = await nav.serial.requestPort();
+  await port.open({ baudRate: 115200 });
+
+  const decoder = new TextDecoder();
+  const reader = port.readable.getReader();
+  let buffer = '';
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    while (!signal?.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed) onLine(trimmed);
+        }
+      }
+    }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+    await port.close().catch(() => {});
+  }
+}

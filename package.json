@@ -18,7 +18,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "npm test -w packages/protocol && npm test -w apps/relay-server",
-    "smoke:e2e": "node scripts/e2e-smoke.mjs"
+    "smoke:e2e": "node scripts/e2e-smoke.mjs",
+    "bridge": "node scripts/hardware-bridge.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

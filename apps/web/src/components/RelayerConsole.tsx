@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Activity, ExternalLink, MessageSquareCode, Radio, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Activity, ExternalLink, MessageSquareCode, Radio, RefreshCw, Usb } from 'lucide-react';
 import {
   fetchRelayHistory,
   fetchRelayerRegistry,
@@ -10,6 +10,7 @@ import {
   type RelayInfoResponse,
   type RelayRegistryResponse,
 } from '../lib/api';
+import { isWebSerialSupported, listenLoraSerialBridge } from '../lib/loraTransport';
 
 interface RelayerConsoleProps {
   relayInfo: RelayInfoResponse | null;
@@ -23,6 +24,8 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
   const [manualSms, setManualSms] = useState('');
   const [webhookReply, setWebhookReply] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [usbListening, setUsbListening] = useState(false);
+  const usbAbortRef = useRef<AbortController | null>(null);
 
   async function loadHistory() {
     try {
@@ -63,8 +66,42 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
         // ignore
       }
     };
-    return () => ws.close();
+    return () => {
+      ws.close();
+      usbAbortRef.current?.abort();
+    };
   }, [onRefreshRelay]);
+
+  async function toggleUsbLoraReceiver() {
+    if (usbListening) {
+      usbAbortRef.current?.abort();
+      usbAbortRef.current = null;
+      setUsbListening(false);
+      return;
+    }
+    setError(null);
+    const controller = new AbortController();
+    usbAbortRef.current = controller;
+    setUsbListening(true);
+    try {
+      await listenLoraSerialBridge((line) => {
+        if (!line.startsWith('SM1:')) return;
+        void sendRelayChunk(line, 'lora', 'usb-lora-bridge')
+          .then((res) => {
+            setWebhookReply(JSON.stringify(res, null, 2));
+            void loadHistory();
+            onRefreshRelay();
+          })
+          .catch((err) => setError((err as Error).message));
+      }, controller.signal);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError((err as Error).message);
+      }
+    } finally {
+      setUsbListening(false);
+    }
+  }
 
   async function handleSubmitManualSms(asTwilio: boolean) {
     setError(null);
@@ -142,7 +179,7 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
             placeholder={'SM1:A1B2:1/2:Z:9F01:...\nSM1:A1B2:2/2:Z:4C22:...'}
             className="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-xs text-emerald-300 focus:border-indigo-500 focus:outline-none"
           />
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               onClick={() => handleSubmitManualSms(false)}
               className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
@@ -154,6 +191,23 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
               className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
             >
               Test Twilio TwiML Webhook
+            </button>
+            <button
+              onClick={toggleUsbLoraReceiver}
+              disabled={!isWebSerialSupported() && !usbListening}
+              title={
+                isWebSerialSupported()
+                  ? 'Connect USB LoRa transceiver to auto-relay SM1 packets'
+                  : 'Web Serial requires Chrome/Edge on desktop'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                usbListening
+                  ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-40'
+              }`}
+            >
+              <Usb className="h-3.5 w-3.5" />
+              {usbListening ? 'Listening USB LoRa (Stop)' : 'Connect USB LoRa Receiver'}
             </button>
           </div>
           {error && <div className="text-xs text-rose-400">{error}</div>}
