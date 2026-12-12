@@ -1,7 +1,8 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server } from 'node:http';
 
-export type RelayWsEventType = 'chunk_received' | 'tx_verified' | 'tx_submitted' | 'tx_failed';
+export type RelayWsEventType =
+  'chunk_received' | 'tx_verified' | 'tx_submitted' | 'tx_failed' | 'soroban_recorded';
 
 export interface RelayWsEvent {
   type: RelayWsEventType;

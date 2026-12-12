@@ -9,6 +9,7 @@ import {
   getTotalTipsEarnedXlm,
   submitVerifiedInnerXdr,
 } from '../relayer.js';
+import { sorobanRegistry } from '../sorobanRegistry.js';
 import { eventBus } from '../ws.js';
 
 export const relayRouter = Router();
@@ -27,9 +28,40 @@ relayRouter.get('/info', async (_req, res) => {
       feeBumpMaxFeeStroops: config.feeBumpMaxFeeStroops,
       totalTipsEarnedXlm: getTotalTipsEarnedXlm(),
       pendingChunks: chunkStore.listPending(),
+      sorobanContractId: config.sorobanContractId || null,
+      sorobanRpcUrl: config.sorobanRpcUrl,
     });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+relayRouter.get('/registry', async (_req, res) => {
+  if (!sorobanRegistry.isEnabled()) {
+    res.json({
+      enabled: false,
+      contractId: null,
+      rpcUrl: config.sorobanRpcUrl,
+      relayers: [],
+    });
+    return;
+  }
+  try {
+    const relayers = await sorobanRegistry.listRelayers();
+    res.json({
+      enabled: true,
+      contractId: config.sorobanContractId,
+      rpcUrl: config.sorobanRpcUrl,
+      relayers,
+    });
+  } catch (err) {
+    res.json({
+      enabled: true,
+      contractId: config.sorobanContractId,
+      rpcUrl: config.sorobanRpcUrl,
+      relayers: [],
+      error: (err as Error).message,
+    });
   }
 });
 

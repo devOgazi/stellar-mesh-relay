@@ -21,6 +21,8 @@ export interface RelayConfig {
   twilioAuthToken: string;
   africasTalkingWebhookToken: string;
   publicBaseUrl: string;
+  sorobanContractId: string;
+  sorobanRpcUrl: string;
 }
 
 function loadOrCreateRelayerKeypair(): Keypair {
@@ -79,4 +81,10 @@ export const config: RelayConfig = {
   twilioAuthToken: process.env.TWILIO_AUTH_TOKEN?.trim() || '',
   africasTalkingWebhookToken: process.env.AFRICASTALKING_WEBHOOK_TOKEN?.trim() || '',
   publicBaseUrl: process.env.PUBLIC_BASE_URL?.trim() || '',
+  sorobanContractId: process.env.SOROBAN_CONTRACT_ID?.trim() || '',
+  sorobanRpcUrl:
+    process.env.SOROBAN_RPC_URL?.trim() ||
+    (network === 'public'
+      ? 'https://mainnet.sorobanrpc.com'
+      : 'https://soroban-testnet.stellar.org'),
 };

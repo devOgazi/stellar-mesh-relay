@@ -14,6 +14,8 @@ export interface RelayInfoResponse {
   minTipXlm: number;
   feeBumpMaxFeeStroops: string;
   totalTipsEarnedXlm: number;
+  sorobanContractId?: string | null;
+  sorobanRpcUrl?: string;
   pendingChunks: Array<{
     txId: string;
     receivedCount: number;
@@ -147,6 +149,29 @@ export async function testTwilioWebhook(Body: string, From = '+15550109999'): Pr
     body: params.toString(),
   });
   return res.text();
+}
+
+export interface OnChainRelayerInfo {
+  address: string;
+  smsGateway: string;
+  minTipStroops: string;
+  region: string;
+  relaysCompleted: number;
+  active: boolean;
+}
+
+export interface RelayRegistryResponse {
+  enabled: boolean;
+  contractId: string | null;
+  rpcUrl: string;
+  relayers: OnChainRelayerInfo[];
+  error?: string;
+}
+
+export async function fetchRelayerRegistry(): Promise<RelayRegistryResponse> {
+  const res = await fetch(`${RELAY_BASE_URL}/api/relay/registry`);
+  if (!res.ok) throw new Error(`Registry fetch failed (${res.status})`);
+  return res.json();
 }
 
 export function getRelayWsUrl(): string {

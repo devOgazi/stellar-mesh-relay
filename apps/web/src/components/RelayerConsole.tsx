@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { Activity, ExternalLink, MessageSquareCode, Radio, RefreshCw } from 'lucide-react';
 import {
   fetchRelayHistory,
+  fetchRelayerRegistry,
   getRelayWsUrl,
   sendRelayChunk,
   testTwilioWebhook,
   type RelayHistoryRecord,
   type RelayInfoResponse,
+  type RelayRegistryResponse,
 } from '../lib/api';
 
 interface RelayerConsoleProps {
@@ -16,6 +18,7 @@ interface RelayerConsoleProps {
 
 export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProps) {
   const [history, setHistory] = useState<RelayHistoryRecord[]>([]);
+  const [registry, setRegistry] = useState<RelayRegistryResponse | null>(null);
   const [wsEvents, setWsEvents] = useState<string[]>([]);
   const [manualSms, setManualSms] = useState('');
   const [webhookReply, setWebhookReply] = useState<string | null>(null);
@@ -30,8 +33,18 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
     }
   }
 
+  async function loadRegistry() {
+    try {
+      const res = await fetchRelayerRegistry();
+      setRegistry(res);
+    } catch {
+      // ignore if server offline
+    }
+  }
+
   useEffect(() => {
     void loadHistory();
+    void loadRegistry();
     const ws = new WebSocket(getRelayWsUrl());
     ws.onmessage = (ev) => {
       try {
@@ -237,6 +250,77 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
                       ) : (
                         <span className="text-[11px] text-rose-400">{h.error}</span>
                       )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* SOROBAN RELAYER REGISTRY */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-white">Soroban Relayer Registry</h3>
+            <p className="text-[11px] text-slate-400">
+              {registry?.enabled && registry.contractId
+                ? `Contract: ${registry.contractId}`
+                : 'Set SOROBAN_CONTRACT_ID on the relay server to enable on-chain discovery & reputation.'}
+            </p>
+          </div>
+          <button
+            onClick={loadRegistry}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            <RefreshCw className="h-3 w-3" /> Refresh
+          </button>
+        </div>
+
+        {registry?.error && <div className="mb-2 text-xs text-amber-400">{registry.error}</div>}
+
+        {!registry?.enabled ? (
+          <div className="py-4 text-center text-xs text-slate-500">
+            Soroban registry integration is currently unconfigured.
+          </div>
+        ) : registry.relayers.length === 0 ? (
+          <div className="py-4 text-center text-xs text-slate-500">
+            No relayers registered on-chain yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-800 text-[11px] text-slate-400">
+                <tr>
+                  <th className="py-2 pr-3">Address</th>
+                  <th className="py-2 pr-3">Region</th>
+                  <th className="py-2 pr-3">SMS Gateway</th>
+                  <th className="py-2 pr-3">Min Tip (stroops)</th>
+                  <th className="py-2 pr-3">Relays</th>
+                  <th className="py-2">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {registry.relayers.map((r) => (
+                  <tr key={r.address}>
+                    <td className="py-2 pr-3 font-mono text-[11px] text-slate-300">
+                      {r.address.slice(0, 8)}...{r.address.slice(-4)}
+                    </td>
+                    <td className="py-2 pr-3 text-slate-300">{r.region}</td>
+                    <td className="py-2 pr-3 font-mono text-emerald-300">{r.smsGateway}</td>
+                    <td className="py-2 pr-3 font-mono text-slate-300">{r.minTipStroops}</td>
+                    <td className="py-2 pr-3 font-mono text-indigo-300">{r.relaysCompleted}</td>
+                    <td className="py-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          r.active
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-slate-700/50 text-slate-400'
+                        }`}
+                      >
+                        {r.active ? 'active' : 'inactive'}
+                      </span>
                     </td>
                   </tr>
                 ))}

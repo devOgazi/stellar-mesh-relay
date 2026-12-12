@@ -7,6 +7,7 @@ import {
   type TransportChannel,
 } from '@stellar-mesh/protocol';
 import { config } from './config.js';
+import { sorobanRegistry } from './sorobanRegistry.js';
 import { relayStateStore, type RelayHistoryRecord } from './storage.js';
 import { eventBus } from './ws.js';
 
@@ -198,6 +199,19 @@ export async function submitVerifiedInnerXdr(
     relayStateStore.addHistory(record);
 
     eventBus.emit('tx_submitted', { ...record });
+
+    if (sorobanRegistry.isEnabled()) {
+      void sorobanRegistry.recordRelay(inspection.txHash).then((res) => {
+        if (res.ok) {
+          eventBus.emit('soroban_recorded', {
+            innerHash: inspection.txHash,
+            sorobanTxHash: res.txHash,
+          });
+        } else {
+          console.warn('[SorobanRegistry] Failed to record relay on-chain:', res.error);
+        }
+      });
+    }
 
     return {
       ok: true,
