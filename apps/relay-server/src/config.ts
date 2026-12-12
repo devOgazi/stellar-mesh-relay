@@ -15,6 +15,12 @@ export interface RelayConfig {
   minTipXlm: number;
   feeBumpMaxFeeStroops: string;
   dataFile: string;
+  corsOrigin: string;
+  rateLimitWindowMs: number;
+  rateLimitMaxRequests: number;
+  twilioAuthToken: string;
+  africasTalkingWebhookToken: string;
+  publicBaseUrl: string;
 }
 
 function loadOrCreateRelayerKeypair(): Keypair {
@@ -67,4 +73,10 @@ export const config: RelayConfig = {
   minTipXlm: Number(process.env.MIN_TIP_XLM ?? '0'),
   feeBumpMaxFeeStroops: process.env.FEE_BUMP_MAX_FEE ?? '10000',
   dataFile: process.env.RELAY_DATA_FILE?.trim() || path.resolve(process.cwd(), '.relay-state.json'),
+  corsOrigin: process.env.CORS_ORIGIN?.trim() || '*',
+  rateLimitWindowMs: Number(process.env.RATE_LIMIT_WINDOW_MS ?? '60000'),
+  rateLimitMaxRequests: Number(process.env.RATE_LIMIT_MAX_REQUESTS ?? '120'),
+  twilioAuthToken: process.env.TWILIO_AUTH_TOKEN?.trim() || '',
+  africasTalkingWebhookToken: process.env.AFRICASTALKING_WEBHOOK_TOKEN?.trim() || '',
+  publicBaseUrl: process.env.PUBLIC_BASE_URL?.trim() || '',
 };

@@ -1,9 +1,22 @@
 import { Router } from 'express';
 import { chunkStore } from '../chunkStore.js';
+import { config } from '../config.js';
 import { getAccountState, submitVerifiedInnerXdr } from '../relayer.js';
+import {
+  createAfricasTalkingAuthMiddleware,
+  createTwilioSignatureMiddleware,
+} from '../security.js';
 import { eventBus } from '../ws.js';
 
 export const smsRouter = Router();
+
+const verifyTwilio = createTwilioSignatureMiddleware(
+  () => config.twilioAuthToken,
+  () => config.publicBaseUrl
+);
+const verifyAfricasTalking = createAfricasTalkingAuthMiddleware(
+  () => config.africasTalkingWebhookToken
+);
 
 function twimlMessage(body: string): string {
   const escaped = body.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -61,7 +74,7 @@ async function handleIncomingSms(
  * Twilio SMS Webhook (application/x-www-form-urlencoded or JSON)
  * Returns TwiML <Response><Message>...</Message></Response>
  */
-smsRouter.post('/twilio', async (req, res) => {
+smsRouter.post('/twilio', verifyTwilio, async (req, res) => {
   try {
     const body = (req.body?.Body ?? req.body?.body ?? '') as string;
     const from = (req.body?.From ?? req.body?.from ?? 'unknown') as string;
@@ -75,7 +88,7 @@ smsRouter.post('/twilio', async (req, res) => {
 /**
  * Africa's Talking SMS Webhook
  */
-smsRouter.post('/africastalking', async (req, res) => {
+smsRouter.post('/africastalking', verifyAfricasTalking, async (req, res) => {
   try {
     const text = (req.body?.text ?? '') as string;
     const from = (req.body?.from ?? 'unknown') as string;
