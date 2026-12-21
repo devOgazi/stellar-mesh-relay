@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.0] - 2026-12-21
+
+### Added
+
+- `@stellar-mesh/protocol`: Custom issued Stellar asset support (`assetCode` / `assetIssuer`) in `buildAndSignOfflinePayment`, `SM1:SYNC` request/reply SMS codec helpers, and strict out-of-range index/total validation in `parseBinaryFrame`.
+- `@stellar-mesh/relay-server`: Idempotent in-flight and persisted `innerHash` deduplication (`tx_deduplicated` event + cached `SM1:OK` receipt), `POST /api/relay/inspect` dry-run inspection endpoint, and HTTP route integration tests (`routes.test.ts`).
+- `@stellar-mesh/web`: Multi-asset (XLM & custom asset) offline signing, persistent local Offline Outbox, Offline SMS Sync & Receipt Decoder, and Pending Multi-Part Reassemblies monitor in the Relayer Console.
+
 ## [1.0.0] - 2026-12-10
 
 ### Added

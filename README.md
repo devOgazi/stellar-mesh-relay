@@ -16,7 +16,8 @@ flowchart LR
 
 - **Your private key never leaves your device.** Transactions are built and signed offline using Ed25519 over a cached Stellar sequence number.
 - **Relayers cannot steal or alter funds.** Before wrapping an incoming transaction in a `FeeBumpTransaction`, `inspectAndVerifyInnerTx` verifies the inner Ed25519 signature over `tx.hash()`. Modifying the recipient, amount, or tip invalidates the signature and is rejected by both the relayer and Stellar Horizon.
-- **Native Stellar Fee-Bump Transactions.** A stranger's online node pays the network gas (`fee_source = relayer`) while an optional inner payment operation tips the relayer automatically.
+- **Native Stellar Fee-Bump Transactions.** A stranger's online node pays the network gas (`fee_source = relayer`) while an optional inner payment operation tips the relayer automatically. Supports both native XLM and issued Stellar assets (e.g., USDC).
+- **Idempotent Relay Deduplication.** Duplicate SMS or LoRa deliveries for an already-submitted inner transaction hash return the cached `SM1:OK:...` receipt without double-submitting to Horizon.
 
 ## Wire Protocol (`SM1`)
 
@@ -56,7 +57,7 @@ SM1:<txId4>:<idx>/<total>:<Z|R>:<crc4>:<b64url>
 
 - `packages/protocol` (`@stellar-mesh/protocol`) — Isomorphic XDR compression, GSM-7 SMS chunking, binary BLE/LoRa framing, offline signing, Ed25519 verification, `FeeBumpTransaction` wrapping, and AES-GCM key vaulting.
 - `apps/relay-server` (`@stellar-mesh/relay-server`) — Node.js + Express + WebSocket relayer node with auto-funded Testnet keypair, chunk reassembler, Horizon submission, and Twilio / Africa's Talking SMS webhooks.
-- `apps/web` (`@stellar-mesh/web`) — Offline-first React + Vite + Tailwind PWA with Service Worker, Split-Screen Zero-Internet Simulator, Offline Signer & Wallet (`sms:` URI, QR, Web Bluetooth, Web Serial LoRa), Relayer Console, and Tamper Proof Lab.
+- `apps/web` (`@stellar-mesh/web`) — Offline-first React + Vite + Tailwind PWA with Service Worker, Split-Screen Zero-Internet Simulator, Offline Signer & Wallet (XLM & custom assets, persistent offline outbox, SMS sync/receipt decoder, `sms:` URI, QR, Web Bluetooth, Web Serial LoRa), Relayer Console (with pending multi-part monitor), and Tamper Proof Lab.
 - `contracts/relayer-registry` — Soroban smart contract for decentralized relayer discovery and deduplicated on-chain relay reputation.
 - `scripts/` — Live Testnet E2E smoke test (`e2e-smoke.mjs`) and LoRa/BLE hardware receiver bridge (`hardware-bridge.mjs`).
 
@@ -72,6 +73,7 @@ SM1:<txId4>:<idx>/<total>:<Z|R>:<crc4>:<b64url>
 | `/api/relay/fund-testnet`  | `POST` | Fund a Testnet account via Friendbot                                                              |
 | `/api/relay/chunk`         | `POST` | Submit a single `SM1:...` SMS chunk                                                               |
 | `/api/relay/binary-frames` | `POST` | Submit base64-encoded BLE/LoRa binary frames                                                      |
+| `/api/relay/inspect`       | `POST` | Decode & verify an inner XDR without submitting (returns tip policy & deduplication status)       |
 | `/api/relay/xdr`           | `POST` | Submit raw inner XDR (used by Tamper Proof Lab)                                                   |
 | `/api/sms/twilio`          | `POST` | Twilio SMS webhook (returns TwiML `<Response><Message>`)                                          |
 | `/api/sms/africastalking`  | `POST` | Africa's Talking SMS webhook (returns JSON receipt)                                               |
