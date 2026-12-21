@@ -39,6 +39,10 @@ export interface OfflinePaymentParams {
   amountXlm: string;
   sequence: string;
   networkPassphrase: string;
+  /** Optional issued Stellar asset code (e.g. USDC). Requires assetIssuer. */
+  assetCode?: string;
+  /** Optional issued Stellar asset issuer (G...). Requires assetCode. */
+  assetIssuer?: string;
   relayerPublicKey?: string;
   tipXlm?: string;
   memo?: string;
@@ -88,4 +92,10 @@ export interface RelayReceipt {
   ledger?: number;
   feeChargedStroops?: string;
   errorCode?: string;
+}
+
+export interface AccountSyncReply {
+  exists: boolean;
+  sequence: string;
+  xlmBalance: string;
 }

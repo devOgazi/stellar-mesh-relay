@@ -32,13 +32,20 @@ export function buildAndSignOfflinePayment(params: OfflinePaymentParams): Signed
   const timeoutSeconds = params.timeoutSeconds ?? 86400; // 24h default for offline mesh
   const maxTime = Math.floor(Date.now() / 1000) + timeoutSeconds;
 
+  const assetCode = params.assetCode?.trim() || '';
+  const assetIssuer = params.assetIssuer?.trim() || '';
+  if ((assetCode && !assetIssuer) || (!assetCode && assetIssuer)) {
+    throw new Error('Both assetCode and assetIssuer must be provided for a custom Stellar asset');
+  }
+  const paymentAsset = assetCode ? new Asset(assetCode, assetIssuer) : Asset.native();
+
   const builder = new TransactionBuilder(sourceAccount, {
     fee: params.innerFeeStroops ?? '100',
     networkPassphrase: params.networkPassphrase,
   }).addOperation(
     Operation.payment({
       destination: params.recipientPublicKey,
-      asset: Asset.native(),
+      asset: paymentAsset,
       amount: params.amountXlm,
     })
   );

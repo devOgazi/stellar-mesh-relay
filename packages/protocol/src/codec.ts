@@ -1,6 +1,12 @@
 import pako from 'pako';
 import { crc16, crc16Hex, crc16HexString } from './crc16.js';
-import type { BinaryFrame, CompressionStats, RelayReceipt, SmsChunk } from './types.js';
+import type {
+  AccountSyncReply,
+  BinaryFrame,
+  CompressionStats,
+  RelayReceipt,
+  SmsChunk,
+} from './types.js';
 
 const GSM7_SAFE_REGEX = /^[A-Za-z0-9\-_:/]+$/;
 const FRAME_MAGIC = 0x534d; // 'SM'
@@ -295,6 +301,9 @@ export function parseBinaryFrame(frame: Uint8Array): BinaryFrame {
     txIdBytes[1].toString(16).toUpperCase().padStart(2, '0');
   const index = frame[6];
   const total = frame[7];
+  if (index < 1 || total < 1 || index > total) {
+    throw new Error(`Out-of-range binary frame index ${index}/${total}`);
+  }
   const payload = frame.slice(8, frame.length - 2);
   const crc = (frame[frame.length - 2] << 8) | frame[frame.length - 1];
   const expected = crc16(frame.subarray(0, frame.length - 2));
@@ -379,4 +388,52 @@ export function parseReceiptSms(text: string): RelayReceipt {
     };
   }
   throw new Error('Unknown SM1 receipt type');
+}
+
+const STELLAR_PUBLIC_KEY_REGEX = /^G[A-Z2-7]{55}$/;
+
+export function formatSyncRequestSms(publicKey: string): string {
+  const pub = publicKey.trim();
+  if (!STELLAR_PUBLIC_KEY_REGEX.test(pub)) {
+    throw new Error('Invalid Stellar public key for SM1:SYNC request');
+  }
+  return `SM1:SYNC:${pub}`;
+}
+
+export function parseSyncRequestSms(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('SM1:SYNC:')) {
+    throw new Error('Invalid SM1:SYNC request');
+  }
+  const pub = trimmed.slice('SM1:SYNC:'.length).trim();
+  if (!STELLAR_PUBLIC_KEY_REGEX.test(pub)) {
+    throw new Error('Invalid Stellar public key in SM1:SYNC request');
+  }
+  return pub;
+}
+
+export function formatSyncReplySms(reply: AccountSyncReply): string {
+  return `SM1:SYNC:${reply.exists ? '1' : '0'}:${reply.sequence}:${reply.xlmBalance}`;
+}
+
+export function parseSyncReplySms(text: string): AccountSyncReply {
+  const parts = text.trim().split(':');
+  if (parts.length !== 5 || parts[0] !== 'SM1' || parts[1] !== 'SYNC') {
+    throw new Error('Invalid SM1:SYNC reply');
+  }
+  const [, , existsFlag, sequence, xlmBalance] = parts;
+  if (existsFlag !== '0' && existsFlag !== '1') {
+    throw new Error(`Invalid exists flag in SM1:SYNC reply: ${existsFlag}`);
+  }
+  if (!/^\d+$/.test(sequence)) {
+    throw new Error(`Invalid sequence in SM1:SYNC reply: ${sequence}`);
+  }
+  if (!/^\d+(\.\d+)?$/.test(xlmBalance)) {
+    throw new Error(`Invalid balance in SM1:SYNC reply: ${xlmBalance}`);
+  }
+  return {
+    exists: existsFlag === '1',
+    sequence,
+    xlmBalance,
+  };
 }

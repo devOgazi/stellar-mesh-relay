@@ -9,16 +9,22 @@ import {
 } from '@stellar/stellar-sdk';
 import {
   buildAndSignOfflinePayment,
+  crc16,
   decodeBinaryFrames,
   decryptSecretVault,
   encodeBinaryFrames,
   encodeSmsChunks,
   encryptSecretVault,
   formatReceiptSms,
+  formatSyncReplySms,
+  formatSyncRequestSms,
   inspectAndVerifyInnerTx,
   isGsm7Safe,
+  parseBinaryFrame,
   parseReceiptSms,
   parseSmsChunk,
+  parseSyncReplySms,
+  parseSyncRequestSms,
   reassembleSmsChunks,
   wrapInFeeBump,
 } from '../index.js';
@@ -198,5 +204,112 @@ describe('StellarMesh Protocol', () => {
     const recovered = await decryptSecretVault(vault, 'mesh-passphrase-2026');
     expect(recovered).toBe(kp.secret());
     await expect(decryptSecretVault(vault, 'wrong-passphrase')).rejects.toThrow();
+  });
+
+  it('signs, inspects, and fee-bump wraps a custom Stellar asset payment + native XLM tip', () => {
+    const sender = Keypair.random();
+    const recipient = Keypair.random();
+    const issuer = Keypair.random();
+    const relayer = Keypair.random();
+
+    const signed = buildAndSignOfflinePayment({
+      senderSecret: sender.secret(),
+      recipientPublicKey: recipient.publicKey(),
+      assetCode: 'USDC',
+      assetIssuer: issuer.publicKey(),
+      amountXlm: '25.0000000',
+      relayerPublicKey: relayer.publicKey(),
+      tipXlm: '0.0500000',
+      sequence: '777',
+      networkPassphrase: Networks.TESTNET,
+    });
+
+    const inspection = inspectAndVerifyInnerTx(signed.xdr, Networks.TESTNET);
+    expect(inspection.validSignature).toBe(true);
+    expect(inspection.operations).toHaveLength(2);
+    expect(inspection.operations[0]).toEqual({
+      type: 'payment',
+      destination: recipient.publicKey(),
+      amount: '25.0000000',
+      asset: `USDC:${issuer.publicKey()}`,
+    });
+    expect(inspection.operations[1]).toEqual({
+      type: 'payment',
+      destination: relayer.publicKey(),
+      amount: '0.0500000',
+      asset: 'XLM',
+    });
+
+    const bump = wrapInFeeBump(signed.xdr, relayer.secret(), '10000', Networks.TESTNET);
+    expect(bump.innerHash).toBe(signed.txHash);
+  });
+
+  it('rejects partial custom asset configuration', () => {
+    const sender = Keypair.random();
+    const recipient = Keypair.random();
+    const issuer = Keypair.random();
+
+    expect(() =>
+      buildAndSignOfflinePayment({
+        senderSecret: sender.secret(),
+        recipientPublicKey: recipient.publicKey(),
+        assetCode: 'USDC',
+        amountXlm: '10',
+        sequence: '1',
+        networkPassphrase: Networks.TESTNET,
+      })
+    ).toThrow(/Both assetCode and assetIssuer/);
+
+    expect(() =>
+      buildAndSignOfflinePayment({
+        senderSecret: sender.secret(),
+        recipientPublicKey: recipient.publicKey(),
+        assetIssuer: issuer.publicKey(),
+        amountXlm: '10',
+        sequence: '1',
+        networkPassphrase: Networks.TESTNET,
+      })
+    ).toThrow(/Both assetCode and assetIssuer/);
+  });
+
+  it('formats and parses SM1:SYNC request and reply SMS messages', () => {
+    const kp = Keypair.random();
+    const reqSms = formatSyncRequestSms(kp.publicKey());
+    expect(reqSms).toBe(`SM1:SYNC:${kp.publicKey()}`);
+    expect(parseSyncRequestSms(`  ${reqSms}  `)).toBe(kp.publicKey());
+    expect(() => parseSyncRequestSms('SM1:SYNC:not-a-key')).toThrow(/Invalid Stellar public key/);
+
+    const replySms = formatSyncReplySms({
+      exists: true,
+      sequence: '123456789',
+      xlmBalance: '42.5000000',
+    });
+    expect(replySms).toBe('SM1:SYNC:1:123456789:42.5000000');
+    expect(parseSyncReplySms(replySms)).toEqual({
+      exists: true,
+      sequence: '123456789',
+      xlmBalance: '42.5000000',
+    });
+    expect(() => parseSyncReplySms('SM1:SYNC:2:100:10')).toThrow(/Invalid exists flag/);
+  });
+
+  it('rejects binary frames with out-of-range index or total even with valid CRC16', () => {
+    const sender = Keypair.random();
+    const recipient = Keypair.random();
+    const signed = buildAndSignOfflinePayment({
+      senderSecret: sender.secret(),
+      recipientPublicKey: recipient.publicKey(),
+      amountXlm: '5',
+      sequence: '10',
+      networkPassphrase: Networks.TESTNET,
+    });
+    const frames = encodeBinaryFrames(signed.xdr, 500);
+    const badFrame = new Uint8Array(frames[0]);
+    badFrame[6] = 0; // invalid 0-based index
+    const newCrc = crc16(badFrame.subarray(0, badFrame.length - 2));
+    badFrame[badFrame.length - 2] = (newCrc >> 8) & 0xff;
+    badFrame[badFrame.length - 1] = newCrc & 0xff;
+
+    expect(() => parseBinaryFrame(badFrame)).toThrow(/Out-of-range binary frame index/);
   });
 });
