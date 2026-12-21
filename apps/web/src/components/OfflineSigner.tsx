@@ -3,7 +3,11 @@ import {
   buildAndSignOfflinePayment,
   encodeBinaryFrames,
   encodeSmsChunks,
+  formatSyncRequestSms,
+  parseReceiptSms,
+  parseSyncReplySms,
   type CompressionStats,
+  type RelayReceipt,
 } from '@stellar-mesh/protocol';
 import {
   Bluetooth,
@@ -23,12 +27,15 @@ import { fundTestnet, sendRelayChunk, syncAccount, type RelayInfoResponse } from
 import { isWebBluetoothSupported, sendFramesOverBle } from '../lib/bleTransport';
 import { isWebSerialSupported, sendPacketsOverLoraSerial } from '../lib/loraTransport';
 import {
+  appendOutboxItem,
+  attachReceiptToOutbox,
   createNewWallet,
   importWalletSecret,
   loadWalletState,
   lockWalletWithPassphrase,
   saveWalletState,
   unlockWalletSecret,
+  type OfflineOutboxItem,
   type StoredWalletState,
 } from '../lib/walletStore';
 import { QRModal } from './QRModal';
@@ -46,9 +53,15 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
 
   const [recipient, setRecipient] = useState('');
   const [amount, setAmount] = useState('10');
+  const [assetMode, setAssetMode] = useState<'xlm' | 'custom'>('xlm');
+  const [assetCode, setAssetCode] = useState('USDC');
+  const [assetIssuer, setAssetIssuer] = useState('');
   const [tip, setTip] = useState('0.05');
   const [memo, setMemo] = useState('');
   const [smsGatewayNumber, setSmsGatewayNumber] = useState('+15550109999');
+
+  const [smsReplyInput, setSmsReplyInput] = useState('');
+  const [decodedReceipt, setDecodedReceipt] = useState<RelayReceipt | null>(null);
 
   const [chunks, setChunks] = useState<string[]>([]);
   const [binaryFrames, setBinaryFrames] = useState<Uint8Array[]>([]);
@@ -126,6 +139,8 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
       const signed = buildAndSignOfflinePayment({
         senderSecret: secret,
         recipientPublicKey: recipient.trim(),
+        assetCode: assetMode === 'custom' ? assetCode.trim() : undefined,
+        assetIssuer: assetMode === 'custom' ? assetIssuer.trim() : undefined,
         relayerPublicKey: relayInfo?.relayerPublicKey,
         amountXlm: amount,
         tipXlm: relayInfo?.relayerPublicKey ? tip : undefined,
@@ -140,11 +155,28 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
       setBinaryFrames(frames);
       setStats(sms.stats);
 
-      const nextWallet: StoredWalletState = {
-        ...wallet,
-        cachedSequence: signed.sequenceUsed,
+      const outboxItem: OfflineOutboxItem = {
+        id: `${Date.now()}-${sms.txId}`,
+        createdAt: new Date().toISOString(),
+        txId: sms.txId,
+        txHash: signed.txHash,
+        recipient: recipient.trim(),
+        amount,
+        asset: assetMode === 'custom' ? assetCode.trim() : 'XLM',
+        tipXlm: relayInfo?.relayerPublicKey ? tip : undefined,
+        memo: memo.trim() || undefined,
+        sequenceUsed: signed.sequenceUsed,
+        chunks: sms.chunks,
+        xdr: signed.xdr,
       };
-      saveWalletState(nextWallet);
+
+      const nextWallet = appendOutboxItem(
+        {
+          ...wallet,
+          cachedSequence: signed.sequenceUsed,
+        },
+        outboxItem
+      );
       setWallet(nextWallet);
       setStatusMsg(
         `Signed offline! Compressed ${sms.stats.rawXdrBytes}B -> ${sms.stats.encodedBytes}B (${sms.chunks.length} SMS segments).`
@@ -189,14 +221,72 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
       }
       setStatusMsg(
         lastRes.ok
-          ? `Relayed! Hash: ${lastRes.feeBumpHash}`
+          ? `Relayed! Hash: ${lastRes.feeBumpHash}${lastRes.deduplicated ? ' (deduplicated)' : ''}`
           : `Relay response: ${JSON.stringify(lastRes)}`
       );
+      if (wallet && typeof lastRes.smsReceipt === 'string') {
+        try {
+          const parsed = parseReceiptSms(lastRes.smsReceipt);
+          setDecodedReceipt(parsed);
+          setWallet(attachReceiptToOutbox(wallet, parsed));
+        } catch {
+          // ignore unparseable receipt
+        }
+      }
     } catch (err) {
       setErrorMsg((err as Error).message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleApplySmsReply() {
+    if (!wallet) return;
+    setErrorMsg(null);
+    setDecodedReceipt(null);
+    const trimmed = smsReplyInput.trim();
+    if (!trimmed) return;
+
+    try {
+      if (trimmed.startsWith('SM1:SYNC:')) {
+        const synced = parseSyncReplySms(trimmed);
+        const next: StoredWalletState = {
+          ...wallet,
+          cachedSequence: synced.sequence,
+          cachedBalanceXlm: synced.xlmBalance,
+          lastSyncedAt: new Date().toISOString(),
+        };
+        saveWalletState(next);
+        setWallet(next);
+        setSmsReplyInput('');
+        setStatusMsg(
+          `Applied offline SMS sync! Sequence: ${synced.sequence}, Balance: ${synced.xlmBalance} XLM`
+        );
+        return;
+      }
+
+      const receipt = parseReceiptSms(trimmed);
+      setDecodedReceipt(receipt);
+      const next = attachReceiptToOutbox(wallet, receipt);
+      setWallet(next);
+      setSmsReplyInput('');
+      setStatusMsg(
+        receipt.ok
+          ? `Receipt verified: tx ${receipt.txHash} confirmed at ledger ${receipt.ledger}`
+          : `Relayer returned error code: ${receipt.errorCode}`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  }
+
+  function handleLoadOutboxItem(item: OfflineOutboxItem) {
+    setErrorMsg(null);
+    setChunks(item.chunks);
+    setBinaryFrames(encodeBinaryFrames(item.xdr, 180));
+    setStats(null);
+    setDecodedReceipt(item.receipt ?? null);
+    setStatusMsg(`Loaded outbox tx ${item.txId} (${item.amount} ${item.asset}) into bridges.`);
   }
 
   return (
@@ -304,18 +394,57 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
 
         {/* COMPOSE OFFLINE PAYMENT */}
         <div className="space-y-2.5 border-t border-slate-800 pt-4 text-xs">
-          <div className="font-semibold text-white">Compose Offline Payment</div>
+          <div className="flex items-center justify-between">
+            <div className="font-semibold text-white">Compose Offline Payment</div>
+            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setAssetMode('xlm')}
+                className={`rounded-md px-2 py-0.5 font-medium ${
+                  assetMode === 'xlm' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+                }`}
+              >
+                XLM
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssetMode('custom')}
+                className={`rounded-md px-2 py-0.5 font-medium ${
+                  assetMode === 'custom' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+                }`}
+              >
+                Custom Asset
+              </button>
+            </div>
+          </div>
           <input
             value={recipient}
             onChange={(e) => setRecipient(e.target.value)}
             placeholder="Recipient Stellar Address (G...)"
             className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-200"
           />
+          {assetMode === 'custom' && (
+            <div className="grid grid-cols-3 gap-2">
+              <input
+                value={assetCode}
+                onChange={(e) => setAssetCode(e.target.value)}
+                placeholder="Asset Code (e.g. USDC)"
+                maxLength={12}
+                className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs text-amber-300"
+              />
+              <input
+                value={assetIssuer}
+                onChange={(e) => setAssetIssuer(e.target.value)}
+                placeholder="Asset Issuer Public Key (G...)"
+                className="col-span-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-200"
+              />
+            </div>
+          )}
           <div className="grid grid-cols-3 gap-2">
             <input
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              placeholder="Amount XLM"
+              placeholder={`Amount ${assetMode === 'custom' ? assetCode || 'Asset' : 'XLM'}`}
               className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs text-white"
             />
             <input
@@ -337,9 +466,68 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
             disabled={!wallet || !recipient}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
           >
-            <ShieldCheck className="h-4 w-4" /> Sign Offline & Generate Mesh Payloads
+            <ShieldCheck className="h-4 w-4" /> Sign Offline &amp; Generate Mesh Payloads
           </button>
         </div>
+
+        {/* OFFLINE SMS SYNC & RECEIPT DECODER */}
+        {wallet && (
+          <div className="space-y-2 border-t border-slate-800 pt-4 text-xs">
+            <div className="font-semibold text-white">Offline SMS Sync &amp; Receipt Decoder</div>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5">
+              <span className="truncate font-mono text-[10px] text-slate-300">
+                {formatSyncRequestSms(wallet.publicKey)}
+              </span>
+              <div className="flex shrink-0 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigator.clipboard.writeText(formatSyncRequestSms(wallet.publicKey))
+                  }
+                  className="rounded border border-slate-700 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
+                >
+                  Copy
+                </button>
+                <a
+                  href={`sms:${encodeURIComponent(smsGatewayNumber)}?body=${encodeURIComponent(
+                    formatSyncRequestSms(wallet.publicKey)
+                  )}`}
+                  className="rounded bg-indigo-600/25 px-2 py-0.5 text-[10px] text-indigo-300 hover:bg-indigo-600/40"
+                >
+                  SMS Sync
+                </a>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={smsReplyInput}
+                onChange={(e) => setSmsReplyInput(e.target.value)}
+                placeholder="Paste SM1:SYNC:1:seq:bal or SM1:OK:... / SM1:ERR:..."
+                className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 font-mono text-[11px] text-slate-200"
+              />
+              <button
+                type="button"
+                onClick={handleApplySmsReply}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800"
+              >
+                Apply SMS
+              </button>
+            </div>
+            {decodedReceipt && (
+              <div
+                className={`rounded-lg border p-2 font-mono text-[11px] ${
+                  decodedReceipt.ok
+                    ? 'border-emerald-500/30 bg-emerald-950/30 text-emerald-300'
+                    : 'border-rose-500/30 bg-rose-950/30 text-rose-300'
+                }`}
+              >
+                {decodedReceipt.ok
+                  ? `Confirmed: ${decodedReceipt.txHash} | Ledger ${decodedReceipt.ledger} | Fee ${decodedReceipt.feeChargedStroops} stroops`
+                  : `Relay Error: ${decodedReceipt.errorCode}`}
+              </div>
+            )}
+          </div>
+        )}
 
         {statusMsg && (
           <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-2.5 text-xs text-emerald-300">
@@ -436,6 +624,47 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
               >
                 <Send className="h-4 w-4" /> Relay Now
               </button>
+            </div>
+          </div>
+        )}
+
+        {wallet?.outbox && wallet.outbox.length > 0 && (
+          <div className="space-y-2 border-t border-slate-800 pt-3 text-xs">
+            <div className="font-semibold text-white">Offline Outbox ({wallet.outbox.length})</div>
+            <div className="max-h-40 space-y-1.5 overflow-y-auto">
+              {wallet.outbox.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleLoadOutboxItem(item)}
+                  className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-left hover:border-indigo-500/50"
+                >
+                  <div>
+                    <span className="font-mono text-indigo-300">{item.txId}</span>{' '}
+                    <span className="text-slate-200">
+                      {item.amount} {item.asset}
+                    </span>{' '}
+                    <span className="font-mono text-[10px] text-slate-500">
+                      → {item.recipient.slice(0, 6)}...{item.recipient.slice(-4)}
+                    </span>
+                  </div>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      item.receipt
+                        ? item.receipt.ok
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-rose-500/15 text-rose-300'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {item.receipt
+                      ? item.receipt.ok
+                        ? `L${item.receipt.ledger}`
+                        : item.receipt.errorCode
+                      : `${item.chunks.length} SMS`}
+                  </span>
+                </button>
+              ))}
             </div>
           </div>
         )}

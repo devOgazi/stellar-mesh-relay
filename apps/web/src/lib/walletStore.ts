@@ -3,9 +3,26 @@ import {
   decryptSecretVault,
   encryptSecretVault,
   type EncryptedVaultPayload,
+  type RelayReceipt,
 } from '@stellar-mesh/protocol';
 
 const STORAGE_KEY = 'stellarmesh.wallet.v1';
+
+export interface OfflineOutboxItem {
+  id: string;
+  createdAt: string;
+  txId: string;
+  txHash: string;
+  recipient: string;
+  amount: string;
+  asset: string;
+  tipXlm?: string;
+  memo?: string;
+  sequenceUsed: string;
+  chunks: string[];
+  xdr: string;
+  receipt?: RelayReceipt;
+}
 
 export interface StoredWalletState {
   publicKey: string;
@@ -15,6 +32,7 @@ export interface StoredWalletState {
   cachedSequence: string;
   cachedBalanceXlm: string;
   lastSyncedAt?: string;
+  outbox?: OfflineOutboxItem[];
 }
 
 export function loadWalletState(): StoredWalletState | null {
@@ -71,6 +89,57 @@ export async function lockWalletWithPassphrase(
     cachedSequence: state.cachedSequence,
     cachedBalanceXlm: state.cachedBalanceXlm,
     lastSyncedAt: state.lastSyncedAt,
+    outbox: state.outbox,
+  };
+  saveWalletState(next);
+  return next;
+}
+
+const MAX_OUTBOX_ITEMS = 20;
+
+export function appendOutboxItem(
+  state: StoredWalletState,
+  item: OfflineOutboxItem
+): StoredWalletState {
+  const existing = state.outbox ?? [];
+  const next: StoredWalletState = {
+    ...state,
+    outbox: [item, ...existing].slice(0, MAX_OUTBOX_ITEMS),
+  };
+  saveWalletState(next);
+  return next;
+}
+
+export function attachReceiptToOutbox(
+  state: StoredWalletState,
+  receipt: RelayReceipt
+): StoredWalletState {
+  const existing = state.outbox ?? [];
+  if (existing.length === 0) return state;
+
+  let updated = false;
+  const nextOutbox = existing.map((item) => {
+    if (updated) return item;
+    if (receipt.txHash && item.txHash.startsWith(receipt.txHash)) {
+      updated = true;
+      return { ...item, receipt };
+    }
+    return item;
+  });
+
+  if (!updated) {
+    const idx = nextOutbox.findIndex((item) => !item.receipt);
+    if (idx !== -1) {
+      nextOutbox[idx] = { ...nextOutbox[idx], receipt };
+      updated = true;
+    }
+  }
+
+  if (!updated) return state;
+
+  const next: StoredWalletState = {
+    ...state,
+    outbox: nextOutbox,
   };
   saveWalletState(next);
   return next;

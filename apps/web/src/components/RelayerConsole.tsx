@@ -19,6 +19,7 @@ interface RelayerConsoleProps {
 
 export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProps) {
   const [history, setHistory] = useState<RelayHistoryRecord[]>([]);
+  const [pendingChunks, setPendingChunks] = useState<RelayInfoResponse['pendingChunks']>([]);
   const [registry, setRegistry] = useState<RelayRegistryResponse | null>(null);
   const [wsEvents, setWsEvents] = useState<string[]>([]);
   const [manualSms, setManualSms] = useState('');
@@ -31,6 +32,7 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
     try {
       const res = await fetchRelayHistory();
       setHistory(res.history);
+      setPendingChunks(res.pendingChunks);
     } catch {
       // ignore if server offline
     }
@@ -58,9 +60,15 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
             ...prev,
           ].slice(0, 25)
         );
-        if (parsed.type === 'tx_submitted' || parsed.type === 'tx_failed') {
+        if (
+          parsed.type === 'chunk_received' ||
+          parsed.type === 'tx_submitted' ||
+          parsed.type === 'tx_failed'
+        ) {
           void loadHistory();
-          onRefreshRelay();
+          if (parsed.type !== 'chunk_received') {
+            onRefreshRelay();
+          }
         }
       } catch {
         // ignore
@@ -240,6 +248,32 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
           </div>
         </div>
       </div>
+
+      {/* PENDING MULTI-PART REASSEMBLIES */}
+      {pendingChunks.length > 0 && (
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-950/20 p-4">
+          <div className="mb-2 text-sm font-semibold text-amber-300">
+            Pending Multi-Part Reassemblies ({pendingChunks.length})
+          </div>
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            {pendingChunks.map((p) => (
+              <div
+                key={`${p.txId}-${p.from ?? 'anon'}`}
+                className="flex items-center justify-between rounded-xl border border-amber-500/20 bg-slate-950/80 px-3 py-2 text-xs"
+              >
+                <div>
+                  <span className="font-mono font-semibold text-amber-300">{p.txId}</span>{' '}
+                  <span className="uppercase text-indigo-300">{p.channel}</span>
+                  {p.from && <span className="ml-2 text-slate-400">from {p.from}</span>}
+                </div>
+                <span className="font-mono text-emerald-300">
+                  {p.receivedCount}/{p.total} chunks
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* RELAY HISTORY */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
