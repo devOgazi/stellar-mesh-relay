@@ -119,6 +119,10 @@ export class RelayStateStore {
     return this.state.history.slice(0, limit);
   }
 
+  findSubmittedByInnerHash(innerHash: string): RelayHistoryRecord | undefined {
+    return this.state.history.find((r) => r.status === 'submitted' && r.innerHash === innerHash);
+  }
+
   addHistory(record: RelayHistoryRecord): void {
     this.state.history.unshift(record);
     if (this.state.history.length > MAX_HISTORY_RECORDS) {

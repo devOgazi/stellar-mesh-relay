@@ -83,11 +83,9 @@ export function getTotalTipsEarnedXlm(): number {
   return relayStateStore.getTotalTipsEarnedXlm();
 }
 
-export async function submitVerifiedInnerXdr(
-  innerXdr: string,
-  meta: { channel: TransportChannel; from?: string }
-): Promise<{
+export interface SubmitRelayResult {
   ok: boolean;
+  deduplicated?: boolean;
   inspection: DecodedTxInspection;
   feeBumpHash?: string;
   ledger?: number;
@@ -96,7 +94,14 @@ export async function submitVerifiedInnerXdr(
   smsReceipt: string;
   explorerUrl?: string;
   error?: string;
-}> {
+}
+
+const inFlightRelays = new Map<string, Promise<SubmitRelayResult>>();
+
+export async function submitVerifiedInnerXdr(
+  innerXdr: string,
+  meta: { channel: TransportChannel; from?: string }
+): Promise<SubmitRelayResult> {
   const inspection = inspectAndVerifyInnerTx(innerXdr, config.networkPassphrase);
 
   if (!inspection.validSignature || inspection.isExpired) {
@@ -125,6 +130,38 @@ export async function submitVerifiedInnerXdr(
       smsReceipt: formatReceiptSms({ ok: false, errorCode: 'BAD_SIG' }),
       error: reason,
     };
+  }
+
+  const existing = relayStateStore.findSubmittedByInnerHash(inspection.txHash);
+  if (existing) {
+    eventBus.emit('tx_deduplicated', {
+      channel: meta.channel,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      feeBumpHash: existing.feeBumpHash,
+    });
+    return {
+      ok: true,
+      deduplicated: true,
+      inspection,
+      feeBumpHash: existing.feeBumpHash,
+      ledger: existing.ledger,
+      feeChargedStroops: existing.feeChargedStroops,
+      tipXlm: existing.tipXlm,
+      smsReceipt: formatReceiptSms({
+        ok: true,
+        txHash: existing.feeBumpHash,
+        ledger: existing.ledger,
+        feeChargedStroops: existing.feeChargedStroops,
+      }),
+      explorerUrl: existing.explorerUrl,
+    };
+  }
+
+  const inFlight = inFlightRelays.get(inspection.txHash);
+  if (inFlight) {
+    const shared = await inFlight;
+    return shared.ok ? { ...shared, deduplicated: true } : shared;
   }
 
   // Compute tip paid to this relayer
@@ -160,109 +197,117 @@ export async function submitVerifiedInnerXdr(
     tipXlm: tipAmount,
   });
 
-  try {
-    const bump = wrapInFeeBump(
-      innerXdr,
-      config.relayerSecret,
-      config.feeBumpMaxFeeStroops,
-      config.networkPassphrase
-    );
+  const submitPromise = (async (): Promise<SubmitRelayResult> => {
+    try {
+      const bump = wrapInFeeBump(
+        innerXdr,
+        config.relayerSecret,
+        config.feeBumpMaxFeeStroops,
+        config.networkPassphrase
+      );
 
-    const feeBumpTx = TransactionBuilder.fromXDR(bump.feeBumpXdr, config.networkPassphrase);
-    const result = await server.submitTransaction(feeBumpTx);
-    const feeChargedStroops = String(
-      (result as unknown as { fee_charged?: string | number }).fee_charged ?? feeBumpTx.fee
-    );
+      const feeBumpTx = TransactionBuilder.fromXDR(bump.feeBumpXdr, config.networkPassphrase);
+      const result = await server.submitTransaction(feeBumpTx);
+      const feeChargedStroops = String(
+        (result as unknown as { fee_charged?: string | number }).fee_charged ?? feeBumpTx.fee
+      );
 
-    const explorerBase =
-      config.network === 'public'
-        ? 'https://stellar.expert/explorer/public/tx'
-        : 'https://stellar.expert/explorer/testnet/tx';
-    const explorerUrl = `${explorerBase}/${result.hash}`;
+      const explorerBase =
+        config.network === 'public'
+          ? 'https://stellar.expert/explorer/public/tx'
+          : 'https://stellar.expert/explorer/testnet/tx';
+      const explorerUrl = `${explorerBase}/${result.hash}`;
 
-    relayStateStore.addTip(tipAmount);
+      relayStateStore.addTip(tipAmount);
 
-    const record: RelayHistoryRecord = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      timestamp: new Date().toISOString(),
-      channel: meta.channel,
-      from: meta.from,
-      source: inspection.source,
-      innerHash: inspection.txHash,
-      feeBumpHash: result.hash,
-      ledger: result.ledger,
-      feeChargedStroops,
-      tipXlm: tipAmount.toString(),
-      status: 'submitted',
-      explorerUrl,
-    };
-    relayStateStore.addHistory(record);
-
-    eventBus.emit('tx_submitted', { ...record });
-
-    if (sorobanRegistry.isEnabled()) {
-      void sorobanRegistry.recordRelay(inspection.txHash).then((res) => {
-        if (res.ok) {
-          eventBus.emit('soroban_recorded', {
-            innerHash: inspection.txHash,
-            sorobanTxHash: res.txHash,
-          });
-        } else {
-          console.warn('[SorobanRegistry] Failed to record relay on-chain:', res.error);
-        }
-      });
-    }
-
-    return {
-      ok: true,
-      inspection,
-      feeBumpHash: result.hash,
-      ledger: result.ledger,
-      feeChargedStroops,
-      tipXlm: tipAmount.toString(),
-      smsReceipt: formatReceiptSms({
-        ok: true,
-        txHash: result.hash,
+      const record: RelayHistoryRecord = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toISOString(),
+        channel: meta.channel,
+        from: meta.from,
+        source: inspection.source,
+        innerHash: inspection.txHash,
+        feeBumpHash: result.hash,
         ledger: result.ledger,
         feeChargedStroops,
-      }),
-      explorerUrl,
-    };
-  } catch (err: unknown) {
-    const horizonResultCodes = (
-      err as { response?: { data?: { extras?: { result_codes?: unknown } } } }
-    )?.response?.data?.extras?.result_codes;
-    const errMsg = horizonResultCodes
-      ? `Horizon rejected: ${JSON.stringify(horizonResultCodes)}`
-      : (err as Error).message;
+        tipXlm: tipAmount.toString(),
+        status: 'submitted',
+        explorerUrl,
+      };
+      relayStateStore.addHistory(record);
 
-    const shortCode = (horizonResultCodes as { transaction?: string })?.transaction ?? 'TX_FAILED';
+      eventBus.emit('tx_submitted', { ...record });
 
-    relayStateStore.addHistory({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      timestamp: new Date().toISOString(),
-      channel: meta.channel,
-      from: meta.from,
-      source: inspection.source,
-      innerHash: inspection.txHash,
-      tipXlm: tipAmount.toString(),
-      status: 'failed',
-      error: errMsg,
-    });
+      if (sorobanRegistry.isEnabled()) {
+        void sorobanRegistry.recordRelay(inspection.txHash).then((res) => {
+          if (res.ok) {
+            eventBus.emit('soroban_recorded', {
+              innerHash: inspection.txHash,
+              sorobanTxHash: res.txHash,
+            });
+          } else {
+            console.warn('[SorobanRegistry] Failed to record relay on-chain:', res.error);
+          }
+        });
+      }
 
-    eventBus.emit('tx_failed', {
-      channel: meta.channel,
-      source: inspection.source,
-      innerHash: inspection.txHash,
-      error: errMsg,
-    });
+      return {
+        ok: true,
+        inspection,
+        feeBumpHash: result.hash,
+        ledger: result.ledger,
+        feeChargedStroops,
+        tipXlm: tipAmount.toString(),
+        smsReceipt: formatReceiptSms({
+          ok: true,
+          txHash: result.hash,
+          ledger: result.ledger,
+          feeChargedStroops,
+        }),
+        explorerUrl,
+      };
+    } catch (err: unknown) {
+      const horizonResultCodes = (
+        err as { response?: { data?: { extras?: { result_codes?: unknown } } } }
+      )?.response?.data?.extras?.result_codes;
+      const errMsg = horizonResultCodes
+        ? `Horizon rejected: ${JSON.stringify(horizonResultCodes)}`
+        : (err as Error).message;
 
-    return {
-      ok: false,
-      inspection,
-      tipXlm: tipAmount.toString(),
-      smsReceipt: formatReceiptSms({ ok: false, errorCode: shortCode }),
-      error: errMsg,
-    };
-  }
+      const shortCode =
+        (horizonResultCodes as { transaction?: string })?.transaction ?? 'TX_FAILED';
+
+      relayStateStore.addHistory({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toISOString(),
+        channel: meta.channel,
+        from: meta.from,
+        source: inspection.source,
+        innerHash: inspection.txHash,
+        tipXlm: tipAmount.toString(),
+        status: 'failed',
+        error: errMsg,
+      });
+
+      eventBus.emit('tx_failed', {
+        channel: meta.channel,
+        source: inspection.source,
+        innerHash: inspection.txHash,
+        error: errMsg,
+      });
+
+      return {
+        ok: false,
+        inspection,
+        tipXlm: tipAmount.toString(),
+        smsReceipt: formatReceiptSms({ ok: false, errorCode: shortCode }),
+        error: errMsg,
+      };
+    }
+  })().finally(() => {
+    inFlightRelays.delete(inspection.txHash);
+  });
+
+  inFlightRelays.set(inspection.txHash, submitPromise);
+  return submitPromise;
 }

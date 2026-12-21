@@ -1,5 +1,9 @@
 import { Router } from 'express';
-import { decodeBinaryFrames, type TransportChannel } from '@stellar-mesh/protocol';
+import {
+  decodeBinaryFrames,
+  inspectAndVerifyInnerTx,
+  type TransportChannel,
+} from '@stellar-mesh/protocol';
 import { config } from '../config.js';
 import { chunkStore } from '../chunkStore.js';
 import {
@@ -10,6 +14,7 @@ import {
   submitVerifiedInnerXdr,
 } from '../relayer.js';
 import { sorobanRegistry } from '../sorobanRegistry.js';
+import { relayStateStore } from '../storage.js';
 import { eventBus } from '../ws.js';
 
 export const relayRouter = Router();
@@ -168,6 +173,34 @@ relayRouter.post('/binary-frames', async (req, res) => {
     res.status(relayResult.ok ? 200 : 422).json({
       status: relayResult.ok ? 'relayed' : 'rejected',
       ...relayResult,
+    });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+relayRouter.post('/inspect', (req, res) => {
+  try {
+    const { xdr } = req.body as { xdr?: string };
+    if (!xdr) {
+      res.status(400).json({ error: 'Missing xdr' });
+      return;
+    }
+
+    const inspection = inspectAndVerifyInnerTx(xdr, config.networkPassphrase);
+    const relayerTipXlm = inspection.operations
+      .filter(
+        (op) =>
+          op.type === 'payment' && op.destination === config.relayerPublicKey && op.asset === 'XLM'
+      )
+      .reduce((sum, op) => sum + Number(op.amount ?? 0), 0);
+
+    res.json({
+      inspection,
+      relayerTipXlm,
+      minTipXlm: config.minTipXlm,
+      meetsMinTip: relayerTipXlm >= config.minTipXlm,
+      alreadyRelayed: Boolean(relayStateStore.findSubmittedByInnerHash(inspection.txHash)),
     });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });

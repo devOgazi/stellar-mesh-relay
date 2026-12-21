@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { formatSyncReplySms, parseSyncRequestSms } from '@stellar-mesh/protocol';
 import { chunkStore } from '../chunkStore.js';
 import { config } from '../config.js';
 import { getAccountState, submitVerifiedInnerXdr } from '../relayer.js';
@@ -31,13 +32,15 @@ async function handleIncomingSms(
 
   // Optional SMS balance & sequence sync command: SM1:SYNC:<G...>
   if (trimmed.startsWith('SM1:SYNC:')) {
-    const pub = trimmed.slice('SM1:SYNC:'.length).trim();
-    if (!pub.startsWith('G')) {
+    let pub: string;
+    try {
+      pub = parseSyncRequestSms(trimmed);
+    } catch {
       return { reply: 'SM1:ERR:BAD_ADDR' };
     }
     const state = await getAccountState(pub);
     return {
-      reply: `SM1:SYNC:${state.exists ? '1' : '0'}:${state.sequence}:${state.xlmBalance}`,
+      reply: formatSyncReplySms(state),
       detail: state,
     };
   }
