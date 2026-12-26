@@ -96,16 +96,80 @@ export interface SubmitRelayResult {
   error?: string;
 }
 
+export interface AccountStateSnapshot {
+  exists: boolean;
+  sequence: string;
+  xlmBalance: string;
+}
+
+export interface PreflightResult {
+  ok: boolean;
+  errorCode?: string;
+  reason?: string;
+}
+
+/**
+ * Validates on-chain account existence, exact sequence number, and XLM spendable balance
+ * before the relayer wraps and pays gas for a FeeBumpTransaction (prevents fee-draining griefing).
+ */
+export async function preflightCheckInnerTx(
+  inspection: DecodedTxInspection,
+  accountLoader: (publicKey: string) => Promise<AccountStateSnapshot> = getAccountState
+): Promise<PreflightResult> {
+  let state: AccountStateSnapshot;
+  try {
+    state = await accountLoader(inspection.source);
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: 'PREFLIGHT_ERR',
+      reason: `Horizon preflight check failed: ${(err as Error).message}`,
+    };
+  }
+
+  if (!state.exists) {
+    return {
+      ok: false,
+      errorCode: 'NO_ACCOUNT',
+      reason: `Source account ${inspection.source} does not exist on Stellar`,
+    };
+  }
+
+  const expectedSequence = (BigInt(state.sequence) + 1n).toString();
+  if (inspection.sequence !== expectedSequence) {
+    return {
+      ok: false,
+      errorCode: 'BAD_SEQ',
+      reason: `Sequence mismatch: expected ${expectedSequence}, got ${inspection.sequence}`,
+    };
+  }
+
+  const totalNativeOutflow = inspection.operations
+    .filter((op) => (op.type === 'payment' || op.type === 'createAccount') && op.asset === 'XLM')
+    .reduce((sum, op) => sum + Number(op.amount ?? 0), 0);
+
+  if (totalNativeOutflow > Number(state.xlmBalance)) {
+    return {
+      ok: false,
+      errorCode: 'LOW_BAL',
+      reason: `Insufficient XLM balance (${state.xlmBalance} XLM) for ${totalNativeOutflow} XLM outflow`,
+    };
+  }
+
+  return { ok: true };
+}
+
 const inFlightRelays = new Map<string, Promise<SubmitRelayResult>>();
 
 export async function submitVerifiedInnerXdr(
   innerXdr: string,
-  meta: { channel: TransportChannel; from?: string }
+  meta: { channel: TransportChannel; from?: string },
+  accountLoader: (publicKey: string) => Promise<AccountStateSnapshot> = getAccountState
 ): Promise<SubmitRelayResult> {
   const inspection = inspectAndVerifyInnerTx(innerXdr, config.networkPassphrase);
 
-  if (!inspection.validSignature || inspection.isExpired) {
-    const reason = inspection.errors.join('; ') || 'Invalid signature or expired';
+  if (!inspection.validSignature || inspection.isExpired || inspection.isNotYetValid) {
+    const reason = inspection.errors.join('; ') || 'Invalid signature or timebounds';
     eventBus.emit('tx_failed', {
       channel: meta.channel,
       source: inspection.source,
@@ -185,6 +249,35 @@ export async function submitVerifiedInnerXdr(
       inspection,
       tipXlm: tipAmount.toString(),
       smsReceipt: formatReceiptSms({ ok: false, errorCode: 'LOW_TIP' }),
+      error: reason,
+    };
+  }
+
+  const preflight = await preflightCheckInnerTx(inspection, accountLoader);
+  if (!preflight.ok) {
+    const reason = preflight.reason || 'Preflight validation failed';
+    eventBus.emit('tx_failed', {
+      channel: meta.channel,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      error: reason,
+    });
+    relayStateStore.addHistory({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      channel: meta.channel,
+      from: meta.from,
+      source: inspection.source,
+      innerHash: inspection.txHash,
+      tipXlm: tipAmount.toString(),
+      status: 'failed',
+      error: reason,
+    });
+    return {
+      ok: false,
+      inspection,
+      tipXlm: tipAmount.toString(),
+      smsReceipt: formatReceiptSms({ ok: false, errorCode: preflight.errorCode ?? 'PREFLIGHT' }),
       error: reason,
     };
   }
