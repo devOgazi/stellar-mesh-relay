@@ -157,6 +157,8 @@ export interface OnChainRelayerInfo {
   minTipStroops: string;
   region: string;
   relaysCompleted: number;
+  verifiedRelays?: number;
+  lastActiveLedger?: number;
   active: boolean;
 }
 

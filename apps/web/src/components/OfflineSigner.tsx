@@ -54,6 +54,7 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
   const [recipient, setRecipient] = useState('');
   const [amount, setAmount] = useState('10');
   const [assetMode, setAssetMode] = useState<'xlm' | 'custom'>('xlm');
+  const [createAccount, setCreateAccount] = useState(false);
   const [assetCode, setAssetCode] = useState('USDC');
   const [assetIssuer, setAssetIssuer] = useState('');
   const [tip, setTip] = useState('0.05');
@@ -141,6 +142,7 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
         recipientPublicKey: recipient.trim(),
         assetCode: assetMode === 'custom' ? assetCode.trim() : undefined,
         assetIssuer: assetMode === 'custom' ? assetIssuer.trim() : undefined,
+        createAccount: assetMode === 'xlm' && createAccount,
         relayerPublicKey: relayInfo?.relayerPublicKey,
         amountXlm: amount,
         tipXlm: relayInfo?.relayerPublicKey ? tip : undefined,
@@ -408,7 +410,10 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
               </button>
               <button
                 type="button"
-                onClick={() => setAssetMode('custom')}
+                onClick={() => {
+                  setAssetMode('custom');
+                  setCreateAccount(false);
+                }}
                 className={`rounded-md px-2 py-0.5 font-medium ${
                   assetMode === 'custom' ? 'bg-indigo-600 text-white' : 'text-slate-400'
                 }`}
@@ -417,6 +422,18 @@ export function OfflineSigner({ relayInfo, isOffline }: OfflineSignerProps) {
               </button>
             </div>
           </div>
+          {assetMode === 'xlm' && (
+            <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={createAccount}
+                onChange={(e) => setCreateAccount(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950 text-indigo-500"
+              />
+              Activate new recipient account (<span className="font-mono">createAccount</span>, min
+              1 XLM)
+            </label>
+          )}
           <input
             value={recipient}
             onChange={(e) => setRecipient(e.target.value)}

@@ -386,6 +386,7 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
                   <th className="py-2 pr-3">SMS Gateway</th>
                   <th className="py-2 pr-3">Min Tip (stroops)</th>
                   <th className="py-2 pr-3">Relays</th>
+                  <th className="py-2 pr-3">Verified</th>
                   <th className="py-2">Status</th>
                 </tr>
               </thead>
@@ -399,6 +400,9 @@ export function RelayerConsole({ relayInfo, onRefreshRelay }: RelayerConsoleProp
                     <td className="py-2 pr-3 font-mono text-emerald-300">{r.smsGateway}</td>
                     <td className="py-2 pr-3 font-mono text-slate-300">{r.minTipStroops}</td>
                     <td className="py-2 pr-3 font-mono text-indigo-300">{r.relaysCompleted}</td>
+                    <td className="py-2 pr-3 font-mono text-emerald-300">
+                      {r.verifiedRelays ?? 0}
+                    </td>
                     <td className="py-2">
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
