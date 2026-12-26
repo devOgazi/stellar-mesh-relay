@@ -88,3 +88,26 @@ export const config: RelayConfig = {
       ? 'https://mainnet.sorobanrpc.com'
       : 'https://soroban-testnet.stellar.org'),
 };
+
+export function getMainnetSecurityWarnings(
+  cfg: RelayConfig,
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  if (cfg.network !== 'public') return [];
+  const warnings: string[] = [];
+  if (!env.RELAYER_SECRET?.trim()) {
+    warnings.push('RELAYER_SECRET is not explicitly set; using auto-generated .relayer-key.json');
+  }
+  if (cfg.corsOrigin === '*') {
+    warnings.push('CORS_ORIGIN is "*" on public mainnet; restrict to trusted origins');
+  }
+  if (!cfg.twilioAuthToken) {
+    warnings.push('TWILIO_AUTH_TOKEN is empty; /api/sms/twilio signature verification is disabled');
+  }
+  if (!cfg.africasTalkingWebhookToken) {
+    warnings.push(
+      'AFRICASTALKING_WEBHOOK_TOKEN is empty; /api/sms/africastalking token check is disabled'
+    );
+  }
+  return warnings;
+}

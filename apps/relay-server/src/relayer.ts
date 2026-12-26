@@ -15,23 +15,30 @@ export type { RelayHistoryRecord };
 
 const server = new Horizon.Server(config.horizonUrl);
 
-export async function getAccountState(publicKey: string): Promise<{
-  exists: boolean;
-  sequence: string;
-  xlmBalance: string;
-}> {
+export async function getAccountState(publicKey: string): Promise<AccountStateSnapshot> {
   try {
     const account = await server.loadAccount(publicKey);
     const nativeBal = account.balances.find((b) => b.asset_type === 'native');
+    const balances = account.balances.map((b) => {
+      if (b.asset_type === 'native') {
+        return { asset: 'XLM', balance: b.balance };
+      }
+      const issued = b as { asset_code?: string; asset_issuer?: string; balance: string };
+      return {
+        asset: `${issued.asset_code ?? ''}:${issued.asset_issuer ?? ''}`,
+        balance: issued.balance,
+      };
+    });
     return {
       exists: true,
       sequence: account.sequenceNumber(),
       xlmBalance: nativeBal ? nativeBal.balance : '0',
+      balances,
     };
   } catch (err: unknown) {
     const status = (err as { response?: { status?: number } })?.response?.status;
     if (status === 404) {
-      return { exists: false, sequence: '0', xlmBalance: '0' };
+      return { exists: false, sequence: '0', xlmBalance: '0', balances: [] };
     }
     throw err;
   }
@@ -100,6 +107,7 @@ export interface AccountStateSnapshot {
   exists: boolean;
   sequence: string;
   xlmBalance: string;
+  balances?: Array<{ asset: string; balance: string }>;
 }
 
 export interface PreflightResult {
@@ -154,6 +162,32 @@ export async function preflightCheckInnerTx(
       errorCode: 'LOW_BAL',
       reason: `Insufficient XLM balance (${state.xlmBalance} XLM) for ${totalNativeOutflow} XLM outflow`,
     };
+  }
+
+  if (state.balances) {
+    const assetOutflows = new Map<string, number>();
+    for (const op of inspection.operations) {
+      if (op.type === 'payment' && op.asset && op.asset !== 'XLM') {
+        assetOutflows.set(op.asset, (assetOutflows.get(op.asset) ?? 0) + Number(op.amount ?? 0));
+      }
+    }
+    for (const [asset, required] of assetOutflows.entries()) {
+      const held = state.balances.find((b) => b.asset === asset);
+      if (!held) {
+        return {
+          ok: false,
+          errorCode: 'NO_TRUST',
+          reason: `Source account has no trustline for ${asset}`,
+        };
+      }
+      if (required > Number(held.balance)) {
+        return {
+          ok: false,
+          errorCode: 'LOW_ASSET',
+          reason: `Insufficient ${asset} balance (${held.balance}) for ${required}`,
+        };
+      }
+    }
   }
 
   return { ok: true };

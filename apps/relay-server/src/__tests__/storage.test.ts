@@ -88,4 +88,46 @@ describe('RelayStateStore persistence', () => {
     expect(store2.getHistory()).toHaveLength(1);
     expect(store2.getHistory()[0].id).toBe('rec-1');
   });
+
+  it('persists history, deduplication, pending chunks, and tips in SQLite (.db)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stellarmesh-sqlite-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'relay-state.db');
+
+    const sender = Keypair.random();
+    const recipient = Keypair.random();
+    const signed = buildAndSignOfflinePayment({
+      senderSecret: sender.secret(),
+      recipientPublicKey: recipient.publicKey(),
+      amountXlm: '10',
+      sequence: '50',
+      networkPassphrase: Networks.TESTNET,
+    });
+    const { chunks } = encodeSmsChunks(signed.xdr, 160);
+
+    const store1 = new RelayStateStore(dbPath);
+    const chunkStore1 = new ChunkStore(store1);
+    chunkStore1.addSmsChunk(chunks[0], 'lora', 'node-1');
+    store1.addTip(0.25);
+    store1.addHistory({
+      id: 'sql-1',
+      timestamp: '2026-12-26T00:00:00.000Z',
+      channel: 'lora',
+      source: sender.publicKey(),
+      innerHash: signed.txHash,
+      feeBumpHash: 'feedface',
+      ledger: 99,
+      feeChargedStroops: '200',
+      tipXlm: '0.25',
+      status: 'submitted',
+    });
+    store1.close();
+
+    const store2 = new RelayStateStore(dbPath);
+    const chunkStore2 = new ChunkStore(store2);
+    expect(chunkStore2.listPending()).toHaveLength(1);
+    expect(store2.getTotalTipsEarnedXlm()).toBe(0.25);
+    expect(store2.findSubmittedByInnerHash(signed.txHash)?.feeBumpHash).toBe('feedface');
+    store2.close();
+  });
 });

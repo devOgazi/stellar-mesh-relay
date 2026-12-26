@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { NextFunction, Request, Response } from 'express';
+import { config, getMainnetSecurityWarnings } from '../config.js';
 import {
   buildCorsOptions,
   computeTwilioSignature,
@@ -67,5 +68,20 @@ describe('Security middleware & helpers', () => {
     expect(buildCorsOptions('https://app.example.com, https://admin.example.com')).toEqual({
       origin: ['https://app.example.com', 'https://admin.example.com'],
     });
+  });
+
+  it('emits security warnings when running public mainnet with permissive defaults', () => {
+    const warnings = getMainnetSecurityWarnings(
+      {
+        ...config,
+        network: 'public',
+        corsOrigin: '*',
+        twilioAuthToken: '',
+        africasTalkingWebhookToken: '',
+      },
+      {}
+    );
+    expect(warnings.length).toBe(4);
+    expect(getMainnetSecurityWarnings({ ...config, network: 'testnet' }, {})).toEqual([]);
   });
 });

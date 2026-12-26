@@ -67,6 +67,10 @@ export class SorobanRegistryClient {
   }
 
   async listRelayers(): Promise<OnChainRelayerInfo[]> {
+    return this.listRelayersPage(0, 50);
+  }
+
+  async listRelayersPage(offset = 0, limit = 50): Promise<OnChainRelayerInfo[]> {
     if (!this.isEnabled()) return [];
 
     const rpcServer = this.getRpcServer();
@@ -78,18 +82,103 @@ export class SorobanRegistryClient {
       fee: '100',
       networkPassphrase: this.networkPassphrase,
     })
-      .addOperation(contract.call('list_relayers'))
+      .addOperation(
+        contract.call(
+          'list_relayers_page',
+          nativeToScVal(offset, { type: 'u32' }),
+          nativeToScVal(limit, { type: 'u32' })
+        )
+      )
       .setTimeout(30)
       .build();
 
     const sim = await rpcServer.simulateTransaction(tx);
     if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
-      throw new Error('Soroban simulation failed for list_relayers');
+      throw new Error('Soroban simulation failed for list_relayers_page');
     }
 
     const decoded = scValToNative(sim.result.retval);
     if (!Array.isArray(decoded)) return [];
     return decoded.map((entry) => normalizeRelayerEntry(entry as Record<string, unknown>));
+  }
+
+  async listActiveRelayers(offset = 0, limit = 50): Promise<OnChainRelayerInfo[]> {
+    if (!this.isEnabled()) return [];
+
+    const rpcServer = this.getRpcServer();
+    const contract = new Contract(this.contractId);
+    const relayerPub = Keypair.fromSecret(this.relayerSecret).publicKey();
+    const sourceAccount = new Account(relayerPub, '0');
+
+    const tx = new TransactionBuilder(sourceAccount, {
+      fee: '100',
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(
+        contract.call(
+          'list_active_relayers',
+          nativeToScVal(offset, { type: 'u32' }),
+          nativeToScVal(limit, { type: 'u32' })
+        )
+      )
+      .setTimeout(30)
+      .build();
+
+    const sim = await rpcServer.simulateTransaction(tx);
+    if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
+      throw new Error('Soroban simulation failed for list_active_relayers');
+    }
+
+    const decoded = scValToNative(sim.result.retval);
+    if (!Array.isArray(decoded)) return [];
+    return decoded.map((entry) => normalizeRelayerEntry(entry as Record<string, unknown>));
+  }
+
+  async registerRelayer(
+    smsGateway: string,
+    minTipStroops: bigint,
+    region: string
+  ): Promise<{ ok: boolean; txHash?: string; error?: string }> {
+    if (!this.isEnabled()) {
+      return { ok: false, error: 'Soroban registry not configured' };
+    }
+    try {
+      const rpcServer = this.getRpcServer();
+      const contract = new Contract(this.contractId);
+      const relayerKp = Keypair.fromSecret(this.relayerSecret);
+      const account = await rpcServer.getAccount(relayerKp.publicKey());
+
+      const built = new TransactionBuilder(account, {
+        fee: '10000',
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(
+          contract.call(
+            'register_relayer',
+            new Address(relayerKp.publicKey()).toScVal(),
+            nativeToScVal(smsGateway, { type: 'string' }),
+            nativeToScVal(minTipStroops, { type: 'i128' }),
+            nativeToScVal(region, { type: 'string' })
+          )
+        )
+        .setTimeout(30)
+        .build();
+
+      const prepared = await rpcServer.prepareTransaction(built);
+      prepared.sign(relayerKp);
+      const sent = await rpcServer.sendTransaction(prepared);
+
+      if (sent.status === 'ERROR') {
+        return {
+          ok: false,
+          txHash: sent.hash,
+          error: `Soroban sendTransaction status: ${sent.status}`,
+        };
+      }
+      return { ok: true, txHash: sent.hash };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
   }
 
   async getRelayer(address: string): Promise<OnChainRelayerInfo | null> {
