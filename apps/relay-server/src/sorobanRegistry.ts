@@ -16,18 +16,24 @@ export interface OnChainRelayerInfo {
   minTipStroops: string;
   region: string;
   relaysCompleted: number;
+  verifiedRelays: number;
+  lastActiveLedger: number;
   active: boolean;
 }
 
 export function normalizeRelayerEntry(raw: Record<string, unknown>): OnChainRelayerInfo {
   const minTip = raw.min_tip_stroops ?? raw.minTipStroops ?? 0;
   const relays = raw.relays_completed ?? raw.relaysCompleted ?? 0;
+  const verified = raw.verified_relays ?? raw.verifiedRelays ?? 0;
+  const lastLedger = raw.last_active_ledger ?? raw.lastActiveLedger ?? 0;
   return {
     address: String(raw.address ?? ''),
     smsGateway: String(raw.sms_gateway ?? raw.smsGateway ?? ''),
     minTipStroops: String(minTip),
     region: String(raw.region ?? ''),
     relaysCompleted: typeof relays === 'bigint' ? Number(relays) : Number(relays),
+    verifiedRelays: typeof verified === 'bigint' ? Number(verified) : Number(verified),
+    lastActiveLedger: typeof lastLedger === 'bigint' ? Number(lastLedger) : Number(lastLedger),
     active: Boolean(raw.active),
   };
 }

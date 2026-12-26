@@ -28,6 +28,8 @@ describe('SorobanRegistryClient', () => {
       min_tip_stroops: 500000n,
       region: 'west-africa',
       relays_completed: 14n,
+      verified_relays: 9n,
+      last_active_ledger: 123456,
       active: true,
     });
 
@@ -37,6 +39,8 @@ describe('SorobanRegistryClient', () => {
       minTipStroops: '500000',
       region: 'west-africa',
       relaysCompleted: 14,
+      verifiedRelays: 9,
+      lastActiveLedger: 123456,
       active: true,
     });
   });
