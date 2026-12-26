@@ -43,14 +43,23 @@ export interface OfflinePaymentParams {
   assetCode?: string;
   /** Optional issued Stellar asset issuer (G...). Requires assetCode. */
   assetIssuer?: string;
+  /** Create and fund an unactivated Stellar destination account (native XLM only) */
+  createAccount?: boolean;
   relayerPublicKey?: string;
   tipXlm?: string;
   memo?: string;
+  /** Optional earliest valid unix timestamp (seconds) */
+  minTime?: number;
   /** Validity window in seconds from now (default 86400 = 24 hours for offline relay) */
   timeoutSeconds?: number;
   /** Base fee in stroops for inner tx (default "100") */
   innerFeeStroops?: string;
 }
+
+export type OfflineBatchItem = Omit<
+  OfflinePaymentParams,
+  'senderSecret' | 'sequence' | 'networkPassphrase'
+>;
 
 export interface SignedOfflineTx {
   xdr: string;
@@ -70,10 +79,12 @@ export interface InspectedOperation {
 export interface DecodedTxInspection {
   validSignature: boolean;
   isExpired: boolean;
+  isNotYetValid: boolean;
   source: string;
   sequence: string;
   innerFeeStroops: string;
   txHash: string;
+  minTime: number | null;
   maxTime: number | null;
   memo: string | null;
   operations: InspectedOperation[];

@@ -8,6 +8,7 @@ import {
   Asset,
 } from '@stellar/stellar-sdk';
 import {
+  buildAndSignOfflineBatch,
   buildAndSignOfflinePayment,
   crc16,
   decodeBinaryFrames,
@@ -311,5 +312,86 @@ describe('StellarMesh Protocol', () => {
     badFrame[badFrame.length - 1] = newCrc & 0xff;
 
     expect(() => parseBinaryFrame(badFrame)).toThrow(/Out-of-range binary frame index/);
+  });
+
+  it('builds and inspects createAccount transactions for unactivated recipients', () => {
+    const sender = Keypair.random();
+    const recipient = Keypair.random();
+    const relayer = Keypair.random();
+
+    const signed = buildAndSignOfflinePayment({
+      senderSecret: sender.secret(),
+      recipientPublicKey: recipient.publicKey(),
+      amountXlm: '2.5000000',
+      createAccount: true,
+      relayerPublicKey: relayer.publicKey(),
+      tipXlm: '0.0500000',
+      sequence: '50',
+      networkPassphrase: Networks.TESTNET,
+    });
+
+    const inspection = inspectAndVerifyInnerTx(signed.xdr, Networks.TESTNET);
+    expect(inspection.validSignature).toBe(true);
+    expect(inspection.operations[0]).toEqual({
+      type: 'createAccount',
+      destination: recipient.publicKey(),
+      amount: '2.5000000',
+      asset: 'XLM',
+    });
+
+    expect(() =>
+      buildAndSignOfflinePayment({
+        senderSecret: sender.secret(),
+        recipientPublicKey: recipient.publicKey(),
+        amountXlm: '2.5',
+        createAccount: true,
+        assetCode: 'USDC',
+        assetIssuer: Keypair.random().publicKey(),
+        sequence: '50',
+        networkPassphrase: Networks.TESTNET,
+      })
+    ).toThrow(/createAccount only supports native XLM/);
+  });
+
+  it('signs a sequential offline batch with monotonically increasing sequences', () => {
+    const sender = Keypair.random();
+    const r1 = Keypair.random();
+    const r2 = Keypair.random();
+
+    const batch = buildAndSignOfflineBatch(sender.secret(), '100', Networks.TESTNET, [
+      { recipientPublicKey: r1.publicKey(), amountXlm: '3' },
+      { recipientPublicKey: r2.publicKey(), amountXlm: '4' },
+    ]);
+
+    expect(batch).toHaveLength(2);
+    expect(batch[0].sequenceUsed).toBe('101');
+    expect(batch[1].sequenceUsed).toBe('102');
+    expect(inspectAndVerifyInnerTx(batch[0].xdr, Networks.TESTNET).sequence).toBe('101');
+    expect(inspectAndVerifyInnerTx(batch[1].xdr, Networks.TESTNET).sequence).toBe('102');
+  });
+
+  it('flags not-yet-valid transactions when minTime is in the future', () => {
+    const sender = Keypair.random();
+    const recipient = Keypair.random();
+    const relayer = Keypair.random();
+    const futureMin = Math.floor(Date.now() / 1000) + 3600;
+
+    const signed = buildAndSignOfflinePayment({
+      senderSecret: sender.secret(),
+      recipientPublicKey: recipient.publicKey(),
+      amountXlm: '1',
+      sequence: '10',
+      minTime: futureMin,
+      timeoutSeconds: 7200,
+      networkPassphrase: Networks.TESTNET,
+    });
+
+    const inspection = inspectAndVerifyInnerTx(signed.xdr, Networks.TESTNET);
+    expect(inspection.validSignature).toBe(true);
+    expect(inspection.isNotYetValid).toBe(true);
+    expect(inspection.minTime).toBe(futureMin);
+    expect(() => wrapInFeeBump(signed.xdr, relayer.secret(), '10000', Networks.TESTNET)).toThrow(
+      /not yet valid/i
+    );
   });
 });

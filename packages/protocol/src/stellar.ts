@@ -13,6 +13,7 @@ import type {
   DecodedTxInspection,
   FeeBumpResult,
   InspectedOperation,
+  OfflineBatchItem,
   OfflinePaymentParams,
   SignedOfflineTx,
 } from './types.js';
@@ -29,26 +30,37 @@ export const STELLAR_NETWORKS = {
 export function buildAndSignOfflinePayment(params: OfflinePaymentParams): SignedOfflineTx {
   const senderKp = Keypair.fromSecret(params.senderSecret);
   const sourceAccount = new Account(senderKp.publicKey(), params.sequence);
+  const nowSec = Math.floor(Date.now() / 1000);
   const timeoutSeconds = params.timeoutSeconds ?? 86400; // 24h default for offline mesh
-  const maxTime = Math.floor(Date.now() / 1000) + timeoutSeconds;
+  const minTime = params.minTime ?? 0;
+  const maxTime = nowSec + timeoutSeconds;
 
   const assetCode = params.assetCode?.trim() || '';
   const assetIssuer = params.assetIssuer?.trim() || '';
   if ((assetCode && !assetIssuer) || (!assetCode && assetIssuer)) {
     throw new Error('Both assetCode and assetIssuer must be provided for a custom Stellar asset');
   }
+  if (params.createAccount && assetCode) {
+    throw new Error('createAccount only supports native XLM');
+  }
   const paymentAsset = assetCode ? new Asset(assetCode, assetIssuer) : Asset.native();
+
+  const primaryOp = params.createAccount
+    ? Operation.createAccount({
+        destination: params.recipientPublicKey,
+        startingBalance: params.amountXlm,
+      })
+    : Operation.payment({
+        destination: params.recipientPublicKey,
+        asset: paymentAsset,
+        amount: params.amountXlm,
+      });
 
   const builder = new TransactionBuilder(sourceAccount, {
     fee: params.innerFeeStroops ?? '100',
     networkPassphrase: params.networkPassphrase,
-  }).addOperation(
-    Operation.payment({
-      destination: params.recipientPublicKey,
-      asset: paymentAsset,
-      amount: params.amountXlm,
-    })
-  );
+    timebounds: { minTime, maxTime },
+  }).addOperation(primaryOp);
 
   if (params.relayerPublicKey && params.tipXlm && Number(params.tipXlm) > 0) {
     builder.addOperation(
@@ -64,8 +76,6 @@ export function buildAndSignOfflinePayment(params: OfflinePaymentParams): Signed
     builder.addMemo(Memo.text(params.memo.trim().slice(0, 28)));
   }
 
-  builder.setTimeout(timeoutSeconds);
-
   const tx = builder.build();
   tx.sign(senderKp);
 
@@ -76,6 +86,29 @@ export function buildAndSignOfflinePayment(params: OfflinePaymentParams): Signed
     source: senderKp.publicKey(),
     maxTime,
   };
+}
+
+/**
+ * Signs a sequential batch of offline transactions starting from a cached account
+ * sequence number (using seq, seq+1, seq+2, ...), enabling multi-tx offline queues.
+ */
+export function buildAndSignOfflineBatch(
+  senderSecret: string,
+  startingSequence: string,
+  networkPassphrase: string,
+  items: OfflineBatchItem[]
+): SignedOfflineTx[] {
+  let currentSeq = BigInt(startingSequence);
+  return items.map((item) => {
+    const signed = buildAndSignOfflinePayment({
+      ...item,
+      senderSecret,
+      sequence: currentSeq.toString(),
+      networkPassphrase,
+    });
+    currentSeq = BigInt(signed.sequenceUsed);
+    return signed;
+  });
 }
 
 /**
@@ -118,9 +151,14 @@ export function inspectAndVerifyInnerTx(
     }
   }
 
+  const minTimeRaw = tx.timeBounds?.minTime ? Number(tx.timeBounds.minTime) : null;
   const maxTimeRaw = tx.timeBounds?.maxTime ? Number(tx.timeBounds.maxTime) : null;
   const nowSec = Math.floor(Date.now() / 1000);
+  const isNotYetValid = minTimeRaw !== null && minTimeRaw > 0 && nowSec < minTimeRaw;
   const isExpired = maxTimeRaw !== null && maxTimeRaw > 0 && nowSec > maxTimeRaw;
+  if (isNotYetValid) {
+    errors.push(`Transaction not valid until ${minTimeRaw} (now ${nowSec})`);
+  }
   if (isExpired) {
     errors.push(`Transaction expired at ${maxTimeRaw} (now ${nowSec})`);
   }
@@ -132,6 +170,14 @@ export function inspectAndVerifyInnerTx(
         destination: op.destination,
         amount: op.amount,
         asset: op.asset.isNative() ? 'XLM' : `${op.asset.getCode()}:${op.asset.getIssuer()}`,
+      };
+    }
+    if (op.type === 'createAccount') {
+      return {
+        type: 'createAccount',
+        destination: op.destination,
+        amount: op.startingBalance,
+        asset: 'XLM',
       };
     }
     return { type: op.type };
@@ -148,10 +194,12 @@ export function inspectAndVerifyInnerTx(
   return {
     validSignature,
     isExpired,
+    isNotYetValid,
     source: tx.source,
     sequence: tx.sequence,
     innerFeeStroops: tx.fee,
     txHash,
+    minTime: minTimeRaw,
     maxTime: maxTimeRaw,
     memo: memoStr,
     operations,
@@ -172,6 +220,9 @@ export function wrapInFeeBump(
   const inspection = inspectAndVerifyInnerTx(innerBase64Xdr, networkPassphrase);
   if (!inspection.validSignature) {
     throw new Error(`Refusing FeeBump: ${inspection.errors.join('; ') || 'Invalid signature'}`);
+  }
+  if (inspection.isNotYetValid) {
+    throw new Error('Refusing FeeBump: inner transaction is not yet valid');
   }
   if (inspection.isExpired) {
     throw new Error('Refusing FeeBump: inner transaction is expired');
