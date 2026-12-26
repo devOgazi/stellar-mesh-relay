@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.0] - 2026-12-26
+
+### Added
+
+- `@stellar-mesh/protocol`: `createAccount` offline onboarding, `buildAndSignOfflineBatch` for sequential multi-tx offline queues, `minTime` / `isNotYetValid` timebounds inspection, and `MeshForwardCache` / `SM1FWD` store-and-forward hop deduplication.
+- `@stellar-mesh/relay-server`: Optional SQLite persistence (`.db`/`.sqlite` via `node:sqlite`), Horizon pre-flight griefing protection (`NO_ACCOUNT`, `BAD_SEQ`, `LOW_BAL`, `NO_TRUST`, `LOW_ASSET`), `registerRelayer` / paginated `SorobanRegistryClient` helpers, and mainnet security startup warnings.
+- `relayer-registry` (Soroban): Third-party `confirm_relay` attestation (`verified_relays`), paginated `list_relayers_page` / `list_active_relayers` discovery, and typed `#[contractevent]` emissions.
+- `hardware/esp32-lora-ble`: ESP32 BLE GATT + `SX127x` LoRa + USB-Serial bridge firmware (`esp32-lora-ble.ino`).
+- `@stellar-mesh/web`: `createAccount` toggle in `OfflineSigner`, `verifiedRelays` column in `RelayerConsole`, and Vitest suite (`walletStore.test.ts`).
+
 ## [1.1.0] - 2026-12-21
 
 ### Added
