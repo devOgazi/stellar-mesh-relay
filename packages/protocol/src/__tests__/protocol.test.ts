@@ -8,8 +8,11 @@ import {
   Asset,
 } from '@stellar/stellar-sdk';
 import {
+  MeshForwardCache,
   buildAndSignOfflineBatch,
   buildAndSignOfflinePayment,
+  unwrapMeshForwardPacket,
+  wrapMeshForwardPacket,
   crc16,
   decodeBinaryFrames,
   decryptSecretVault,
@@ -393,5 +396,22 @@ describe('StellarMesh Protocol', () => {
     expect(() => wrapInFeeBump(signed.xdr, relayer.secret(), '10000', Networks.TESTNET)).toThrow(
       /not yet valid/i
     );
+  });
+
+  it('deduplicates and hop-limits mesh store-and-forward packets', () => {
+    const cache = new MeshForwardCache(5_000, 100);
+    const wrapped = wrapMeshForwardPacket('SM1:ABCD:1/2:Z:1234:payload', 0, 3);
+    const parsed = unwrapMeshForwardPacket(wrapped);
+    expect(parsed).toEqual({
+      hop: 0,
+      maxHops: 3,
+      innerPacket: 'SM1:ABCD:1/2:Z:1234:payload',
+    });
+
+    const t0 = 1_000_000;
+    expect(cache.shouldForward('ABCD:1/2', 0, 3, t0)).toBe(true);
+    expect(cache.shouldForward('ABCD:1/2', 1, 3, t0 + 1000)).toBe(false);
+    expect(cache.shouldForward('ABCD:1/2', 0, 3, t0 + 6000)).toBe(true);
+    expect(cache.shouldForward('EFGH:1/1', 3, 3, t0)).toBe(false);
   });
 });
